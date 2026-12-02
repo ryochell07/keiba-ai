@@ -2,7 +2,7 @@ name: backfill
 # 過去データの取り込み。毎晩続きを進め、完了済みの月は飛ばす。1回の要求数は設定で上限あり。
 on:
   schedule:
-    - cron: "0 13 * * *"   # 22:00 JST (朝の daily までに終わる)
+    - cron: "23 13 * * *"  # 22:23 JST (朝の daily までに終わる。毎時0分は混んで取りこぼされることがあるのでずらす)
   workflow_dispatch:
     inputs:
       from: {description: "開始 YYYY-MM", required: true, default: "2024-01"}

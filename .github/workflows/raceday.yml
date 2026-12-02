@@ -2,7 +2,8 @@ name: raceday
 # 発売中オッズを取得時刻付きで蓄積し、期待値を更新する。地方は毎日、中央は土日月 (祝日開催を含む)。
 on:
   schedule:
-    - cron: "*/30 0-12 * * *"    # 毎日 09:00-21:30 JST
+    # 毎時0分・30分は GitHub が混んで定期実行を取りこぼすことがあるので、分をずらす (回数は同じ)
+    - cron: "7,37 0-12 * * *"    # 毎日 09:07-21:37 JST
   workflow_dispatch:
 permissions:
   contents: write
