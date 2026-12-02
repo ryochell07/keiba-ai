@@ -2,7 +2,7 @@ name: daily
 # 毎朝の結果取り込み・照合・予測・ページ更新。毎月第1月曜に再学習 (旧モデルより悪ければ採用しない)。
 on:
   schedule:
-    - cron: "0 21 * * *"       # 06:00 JST
+    - cron: "13 21 * * *"      # 06:13 JST (毎時0分は混んで取りこぼされることがあるのでずらす)
   workflow_dispatch:
     inputs:
       retrain: {description: "再学習する", type: boolean, default: false}
