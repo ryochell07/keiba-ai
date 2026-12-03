@@ -13,7 +13,29 @@ permissions:
   actions: write   # スケジュール維持のため、定期実行のワークフローを有効化し直す
 concurrency: {group: keiba-state, cancel-in-progress: false}
 jobs:
+  check:
+    # GitHub が定期実行を始めないときは Mac の見張り役が手動で始める。そのあと GitHub が遅れて始めた分は、
+    # 今日 (5時以降) の daily がもう成功していれば何もしない (取得元への要求を1日1回より増やさない)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.c.outputs.run }}
+    steps:
+      - id: c
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          run=true
+          if [ "$EVENT" = "schedule" ]; then
+            since="$(date -u -d "$(TZ=Asia/Tokyo date +%F)T05:00:00+09:00" +%FT%TZ)"
+            n="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/runs" -f status=success -f created=">=$since" --jq .total_count)"
+            if [ "$n" != "0" ]; then run=false; echo "今日の daily は $since 以降に成功済み ($n 件) なので何もしません"; fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
   run:
+    needs: check
+    if: needs.check.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     # 鍵と合言葉はジョブ全体に置かず、使うステップだけに渡す (外部アクションから読めないように)
