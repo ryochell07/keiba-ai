@@ -5,7 +5,8 @@
 
 - 作業コピー: `{work}` (main の {base_sha} から作った枝)。ここだけを編集できます。
 - 最初に `.agent/context.md` を読んでください。基準の成績、弱点の集計、過去の実験 (失敗を含む)、利用者からの指示 (Issue) が書いてあります。
-- `agent-eval --org JRA` または `agent-eval --org NAR`: 作業コピーのコードで学習し、探索期間で基準と比べます。このサイクルで {quick_limit} 回までです。地方は1回5分ほど、中央は1分ほどかかります。
+- `agent-eval --org JRA` または `agent-eval --org NAR`: 作業コピーのコードで学習し、探索期間で基準と比べます。このサイクルで {quick_limit} 回までです。地方は1回 {nar_eval_min} 分ほど、中央は2分ほどかかります。
+- 持ち時間は全部で {timeout_min} 分です (agent-eval の待ち時間を含む)。時間切れになると評価されずに終わるので、地方で agent-eval を {quick_limit} 回使うなら、ほかの作業は {spare_min} 分ほどに収めてください。DB 全体を読み込む重い分析を自分で何度も回すより、agent-eval を使ってください。
 - `agent-test` (引数なしで全テスト、`agent-test tests/test_leakage.py` のように1つだけでも可): テストを実行します。
 - Python は `python` で動きます。`import keiba_ai` は作業コピーの `src/` を読みます。開発用DBは `{db}` (読み取り専用、探索期間の終わりまで) です。
 

@@ -1,0 +1,301 @@
+name: autoresearch
+run-name: "autoresearch ${{ inputs.mode || 'cycle' }}"
+# 自動研究 (docs/AUTORESEARCH.md)。Claude が仮説を実装し、決まった手順で評価する。1サイクルを4つのジョブに分ける:
+#   prepare  探索用DBと研究の記録から資料を作る (Claude なし)
+#   research Claude が実装する。この機械には確認期間のデータ・その鍵・研究の記録を置かない
+#   evaluate 確認期間を含むDBで評価し直す。候補のコードは鍵もトークンもない、通信を止めた中で動かす
+#   publish  記録を更新し、改善したときだけ Draft PR を作る。書き込みの権限はここだけ。候補のコードは動かさない
+# ジョブの間のファイルとリリースのファイルは暗号化してから置く。ログには状態の名前と所要時間しか出さない。
+# 外部の PR に鍵を使わせないよう、pull_request では動かさない。
+on:
+  schedule:
+    - cron: "13 16 * * 0,2,4,6"   # 日本時間 月・水・金・日の 1:13
+    - cron: "43 17 * * 0,2,4,6"   # 同じ夜の 2:43 (定期実行が抜けたときの予備。1日1回の上限があるので2回は動かない)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "cycle=1サイクル / smoke=権限の確認だけ / reeval=過去の実験の再評価 (Claude なし)"
+        type: choice
+        options: [cycle, smoke, reeval]
+        default: cycle
+      ignore_switch:
+        description: "AUTORESEARCH_ENABLED が無効でも動かす (切り替え前の試運転用)"
+        type: boolean
+        default: false
+      force:
+        description: "cycle: 回数の上限を無視する (試運転用。時間帯の確認は行う)"
+        type: boolean
+        default: false
+permissions: {}
+# 研究の記録を書き戻すので、同時に1つしか動かさない。本番の状態 (keiba-state) とは別の組
+concurrency: {group: autoresearch, cancel-in-progress: false}
+env:
+  TZ: Asia/Tokyo
+  KEIBA_AGENT_PLATFORM: github
+  CLAUDE_CODE_VERSION: "2.1.325"
+  PYTHONDONTWRITEBYTECODE: "1"
+  MODE: ${{ inputs.mode || 'cycle' }}
+jobs:
+  prepare:
+    # AUTORESEARCH_ENABLED が true のときだけ動く (全体を止めるスイッチ)。手動で ignore_switch を付けたときは試運転として動く
+    if: >-
+      github.repository == 'ryochell07/keiba-ai' &&
+      (vars.AUTORESEARCH_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.ignore_switch))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions: {contents: read, issues: read}
+    outputs:
+      run: ${{ steps.prep.outputs.run }}
+      run_id: ${{ steps.prep.outputs.run_id }}
+      base_sha: ${{ steps.prep.outputs.base_sha }}
+      pubkey: ${{ steps.pub.outputs.pubkey }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALLOW_PRIVATE_RUN: ${{ vars.ALLOW_PRIVATE_RUN }}
+      - uses: ./.github/actions/setup
+      - name: 制限の道具を入れる
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat > /dev/null
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: 探索用DBと研究の記録を取得
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .venv/bin/python -m autoresearch.gha fetch --dest "$RUNNER_TEMP/enc" explore records
+      - name: 復号
+        env:
+          KEIBA_RESEARCH_KEY: ${{ secrets.KEIBA_RESEARCH_KEY }}
+          KEIBA_CONFIRM_KEY: ${{ secrets.KEIBA_CONFIRM_KEY }}
+        run: |
+          .venv/bin/python -m autoresearch.vault open --key-env KEIBA_RESEARCH_KEY --in "$RUNNER_TEMP/enc/explore.enc" --dest "$HOME/agent/data"
+          .venv/bin/python -m autoresearch.vault open --key-env KEIBA_CONFIRM_KEY --in "$RUNNER_TEMP/enc/records.enc" --dest "$HOME/agent"
+          rm -rf "$RUNNER_TEMP/enc"
+      - name: 準備
+        id: prep
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -- --mode "$MODE" --event "$EVENT" --out "$RUNNER_TEMP/prep"
+          [ "$FORCE" = "true" ] && set -- "$@" --force
+          .venv/bin/python -m autoresearch.gha prepare "$@"
+      - name: 資料を暗号化
+        id: pub
+        if: steps.prep.outputs.run == 'true'
+        env:
+          KEIBA_RESEARCH_KEY: ${{ secrets.KEIBA_RESEARCH_KEY }}
+          KEIBA_CONFIRM_KEY: ${{ secrets.KEIBA_CONFIRM_KEY }}
+        run: |
+          # research には探索用の鍵で開ける資料、evaluate と publish には確認用の鍵で開ける実行の情報を渡す
+          .venv/bin/python -m autoresearch.vault seal --key-env KEIBA_RESEARCH_KEY --out "$RUNNER_TEMP/prep.enc" "prep=$RUNNER_TEMP/prep"
+          .venv/bin/python -m autoresearch.vault seal --key-env KEIBA_CONFIRM_KEY --out "$RUNNER_TEMP/meta.enc" "meta.json=$RUNNER_TEMP/prep/meta.json"
+          # research の出力を暗号化する公開鍵 (公開してよい)。research には鍵を置かない
+          echo "pubkey=$(.venv/bin/python -m autoresearch.vault pubkey)" >> "$GITHUB_OUTPUT"
+      - if: steps.prep.outputs.run == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: prep
+          path: ${{ runner.temp }}/prep.enc
+          if-no-files-found: error
+          retention-days: 1
+      - if: steps.prep.outputs.run == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: meta
+          path: ${{ runner.temp }}/meta.enc
+          if-no-files-found: error
+          retention-days: 1
+
+  research:
+    needs: prepare
+    if: needs.prepare.outputs.run == 'true' && (inputs.mode || 'cycle') != 'reeval'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with: {ref: "${{ needs.prepare.outputs.base_sha }}", persist-credentials: false}
+      - uses: ./.github/actions/setup
+      - name: 制限の道具と Claude Code を入れる (版を固定)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat > /dev/null
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo npm install -g --no-fund --no-audit --loglevel=error "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          v="$(claude --version | cut -d' ' -f1)"
+          [ "$v" = "$CLAUDE_CODE_VERSION" ] || { echo "::error::Claude Code の版が $v です"; exit 1; }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with: {name: prep, path: "${{ runner.temp }}/in"}
+      - name: 探索用DBを取得
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .venv/bin/python -m autoresearch.gha fetch --dest "$RUNNER_TEMP/enc" explore
+      - name: 復号 (探索用の鍵だけ)
+        env:
+          KEIBA_RESEARCH_KEY: ${{ secrets.KEIBA_RESEARCH_KEY }}
+        run: |
+          .venv/bin/python -m autoresearch.vault open --key-env KEIBA_RESEARCH_KEY --in "$RUNNER_TEMP/enc/explore.enc" --dest "$HOME/agent/data"
+          .venv/bin/python -m autoresearch.vault open --key-env KEIBA_RESEARCH_KEY --in "$RUNNER_TEMP/in/prep.enc" --dest "$RUNNER_TEMP"
+          rm -rf "$RUNNER_TEMP/enc" "$RUNNER_TEMP/in"
+      - name: 研究 (Claude)
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: .venv/bin/python -m autoresearch.gha research --prep "$RUNNER_TEMP/prep" --out "$RUNNER_TEMP/research"
+      - name: 残ったプロセスを止める
+        if: always()
+        run: pkill -9 -f 'claude-code|bin/claude|autoresearch[.](quick|harness)|^bwrap' || true
+      - name: 出力を暗号化 (公開鍵。この機械には鍵がない)
+        if: always()
+        env:
+          PUBKEY: ${{ needs.prepare.outputs.pubkey }}
+        run: |
+          [ -d "$RUNNER_TEMP/research" ] || exit 0
+          .venv/bin/python -m autoresearch.vault seal-to --pub "$PUBKEY" --out "$RUNNER_TEMP/research.enc" "research=$RUNNER_TEMP/research"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: research
+          path: ${{ runner.temp }}/research.enc
+          if-no-files-found: ignore
+          retention-days: 1
+
+  evaluate:
+    needs: [prepare, research]
+    if: always() && needs.prepare.outputs.run == 'true' && (inputs.mode || 'cycle') != 'smoke'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with: {ref: "${{ needs.prepare.outputs.base_sha }}", fetch-depth: 0, persist-credentials: false}
+      - uses: ./.github/actions/setup
+      - name: 制限の道具を入れる
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap > /dev/null
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with: {name: meta, path: "${{ runner.temp }}/in"}
+      - if: env.MODE == 'cycle'
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with: {name: research, path: "${{ runner.temp }}/in"}
+      - name: DBと研究の記録を取得
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -- explore dev records
+          [ "$MODE" = "reeval" ] && set -- "$@" reeval
+          .venv/bin/python -m autoresearch.gha fetch --dest "$RUNNER_TEMP/enc" "$@"
+      - name: 復号
+        env:
+          KEIBA_RESEARCH_KEY: ${{ secrets.KEIBA_RESEARCH_KEY }}
+          KEIBA_CONFIRM_KEY: ${{ secrets.KEIBA_CONFIRM_KEY }}
+        run: |
+          v() { .venv/bin/python -m autoresearch.vault "$@"; }
+          v open --key-env KEIBA_RESEARCH_KEY --in "$RUNNER_TEMP/enc/explore.enc" --dest "$HOME/agent/data"
+          v open --key-env KEIBA_CONFIRM_KEY --in "$RUNNER_TEMP/enc/dev.enc" --dest "$HOME/agent/data"
+          v open --key-env KEIBA_CONFIRM_KEY --in "$RUNNER_TEMP/enc/records.enc" --dest "$HOME/agent"
+          v open --key-env KEIBA_CONFIRM_KEY --in "$RUNNER_TEMP/in/meta.enc" --dest "$RUNNER_TEMP/meta"
+          [ -f "$RUNNER_TEMP/in/research.enc" ] && v open-from --in "$RUNNER_TEMP/in/research.enc" --dest "$RUNNER_TEMP"
+          [ -f "$RUNNER_TEMP/enc/reeval.enc" ] && v open --key-env KEIBA_CONFIRM_KEY --in "$RUNNER_TEMP/enc/reeval.enc" --dest "$RUNNER_TEMP/reeval"
+          rm -rf "$RUNNER_TEMP/enc" "$RUNNER_TEMP/in"
+      - name: 秘密情報の検査 (候補のコードは動かさない)
+        if: env.MODE == 'cycle'
+        env:
+          KEIBA_RESEARCH_KEY: ${{ secrets.KEIBA_RESEARCH_KEY }}
+          KEIBA_CONFIRM_KEY: ${{ secrets.KEIBA_CONFIRM_KEY }}
+        run: .venv/bin/python -m autoresearch.gha scan --research "$RUNNER_TEMP/research" --out "$RUNNER_TEMP/scan.json"
+      - name: 評価 (鍵・トークンなし。候補のコードは通信を止めた中で動く)
+        env:
+          RUN_ID: ${{ needs.prepare.outputs.run_id }}
+          BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
+        run: |
+          .venv/bin/python -m autoresearch.gha evaluate --mode "$MODE" --run-id "$RUN_ID" --base-sha "$BASE_SHA" \
+            --research "$RUNNER_TEMP/research" --prep-meta "$RUNNER_TEMP/meta/meta.json" --scan "$RUNNER_TEMP/scan.json" \
+            --reeval "$RUNNER_TEMP/reeval" --out "$RUNNER_TEMP/evaluate"
+      - name: 残ったプロセスを止める
+        if: always()
+        run: pkill -9 -f 'autoresearch[.]harness|pytest|^bwrap' || true
+      - name: 結果を暗号化
+        if: always()
+        env:
+          KEIBA_CONFIRM_KEY: ${{ secrets.KEIBA_CONFIRM_KEY }}
+        run: |
+          [ -d "$RUNNER_TEMP/evaluate" ] || exit 0
+          .venv/bin/python -m autoresearch.vault seal --key-env KEIBA_CONFIRM_KEY --out "$RUNNER_TEMP/evaluate.enc" "evaluate=$RUNNER_TEMP/evaluate"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: evaluate
+          path: ${{ runner.temp }}/evaluate.enc
+          if-no-files-found: ignore
+          retention-days: 1
+
+  publish:
+    needs: [prepare, research, evaluate]
+    if: always() && needs.prepare.outputs.run == 'true' && (inputs.mode || 'cycle') != 'reeval'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions: {contents: write, pull-requests: write, issues: write}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with: {ref: "${{ needs.prepare.outputs.base_sha }}", fetch-depth: 0}
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with: {name: meta, path: "${{ runner.temp }}/in"}
+      - continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with: {name: research, path: "${{ runner.temp }}/in"}
+      - if: env.MODE == 'cycle'
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with: {name: evaluate, path: "${{ runner.temp }}/in"}
+      - name: 研究の記録を取得
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .venv/bin/python -m autoresearch.gha fetch --dest "$RUNNER_TEMP/enc" records
+      - name: 復号
+        env:
+          KEIBA_CONFIRM_KEY: ${{ secrets.KEIBA_CONFIRM_KEY }}
+        run: |
+          v() { .venv/bin/python -m autoresearch.vault "$@"; }
+          v open --key-env KEIBA_CONFIRM_KEY --in "$RUNNER_TEMP/enc/records.enc" --dest "$HOME/agent"
+          v open --key-env KEIBA_CONFIRM_KEY --in "$RUNNER_TEMP/in/meta.enc" --dest "$RUNNER_TEMP/meta"
+          [ -f "$RUNNER_TEMP/in/research.enc" ] && v open-from --in "$RUNNER_TEMP/in/research.enc" --dest "$RUNNER_TEMP"
+          [ -f "$RUNNER_TEMP/in/evaluate.enc" ] && v open --key-env KEIBA_CONFIRM_KEY --in "$RUNNER_TEMP/in/evaluate.enc" --dest "$RUNNER_TEMP"
+          rm -rf "$RUNNER_TEMP/enc" "$RUNNER_TEMP/in"
+      - name: 記録と公開
+        id: pub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          set -- --prep-meta "$RUNNER_TEMP/meta/meta.json" --out "$RUNNER_TEMP/publish"
+          [ -d "$RUNNER_TEMP/research" ] && set -- "$@" --research "$RUNNER_TEMP/research"
+          [ -d "$RUNNER_TEMP/evaluate" ] && set -- "$@" --evaluate "$RUNNER_TEMP/evaluate"
+          rc=0
+          .venv/bin/python -m autoresearch.gha publish "$@" || rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+      - name: 記録を暗号化
+        env:
+          KEIBA_CONFIRM_KEY: ${{ secrets.KEIBA_CONFIRM_KEY }}
+        run: |
+          v() { .venv/bin/python -m autoresearch.vault "$@"; }
+          v seal --key-env KEIBA_CONFIRM_KEY --out "$RUNNER_TEMP/records.enc" "ledger.jsonl=$HOME/agent/ledger.jsonl" "state.json=$HOME/agent/state.json"
+          set -- "meta.json=$RUNNER_TEMP/meta/meta.json" "publish=$RUNNER_TEMP/publish"
+          [ -d "$RUNNER_TEMP/research" ] && set -- "$@" "research=$RUNNER_TEMP/research"
+          [ -d "$RUNNER_TEMP/evaluate" ] && set -- "$@" "evaluate=$RUNNER_TEMP/evaluate"
+          v seal --key-env KEIBA_CONFIRM_KEY --out "$RUNNER_TEMP/run.enc" "$@"
+      - name: リリースに置く
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ needs.prepare.outputs.run_id }}
+        run: .venv/bin/python -m autoresearch.gha store --run-id "$RUN_ID" --records "$RUNNER_TEMP/records.enc" --run-bundle "$RUNNER_TEMP/run.enc"
+      - name: 結果
+        env:
+          RC: ${{ steps.pub.outputs.rc }}
+        run: '[ "$RC" = "0" ] || { echo "::error::このサイクルは最後まで進みませんでした (上のログを見てください)"; exit 1; }'

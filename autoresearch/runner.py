@@ -16,7 +16,9 @@ import argparse
 import fcntl
 import fnmatch
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -28,6 +30,9 @@ from . import devdb, harness, issues, ledger, sandbox, settings
 PROMPT = Path(__file__).with_name("prompt.md")
 BIN = Path(__file__).with_name("bin")
 USAGE_LIMIT_WORDS = ("usage limit", "limit reached", "limit will reset", "rate limit", "out of extra usage", "weekly limit")
+OAUTH_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
+# あれば従量課金やほかの契約で動いてしまう設定。GitHub ではこれがあると起動しない
+PAID_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 # Claude に読ませない作業コピー内の文書 (封鎖期間の検証結果が書かれている)
 SEALED_DOCS = ("docs/lab_summary.json", "docs/IMPROVEMENT_REPORT.md", "docs/PROGRESS.md")
 
@@ -37,9 +42,11 @@ class Skip(Exception):
 
 
 def log(P: settings.Paths, msg: str) -> None:
+    """記録に書く。GitHub ではログが公開されるので画面には出さない (記録は暗号化して保存される)。"""
     P.logs.mkdir(parents=True, exist_ok=True)
     line = f"{ledger.now().isoformat(timespec='seconds')} {msg}"
-    print(line, flush=True)
+    if settings.platform() == "mac":
+        print(line, flush=True)
     with open(P.logs / "runner.log", "a", encoding="utf-8") as f:
         f.write(line + "\n")
 
@@ -52,6 +59,8 @@ def git(*args: str, cwd: Path, check: bool = True) -> str:
 
 
 def notify(title: str, text: str) -> None:
+    if settings.platform() != "mac":
+        return
     try:
         esc = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')[:200]
         subprocess.run(["osascript", "-e", f'display notification "{esc(text)}" with title "{esc(title)}"'], timeout=10, capture_output=True)
@@ -71,9 +80,14 @@ def free_gb(path: Path) -> float:
 
 
 def claude_env(P: settings.Paths, extra: dict | None = None) -> dict:
-    """Claude に渡す環境変数。API キーなど従量課金につながる変数や GitHub のトークンは渡さない。"""
+    """Claude に渡す環境変数。API キーなど従量課金につながる変数や GitHub のトークンは渡さない。
+    GitHub では `claude setup-token` のトークンだけを渡し、Claude の Bash には引き継がせない (SUBPROCESS_ENV_SCRUB)。"""
     env = sandbox.minimal_env(extra)
     env["PATH"] = f"{BIN}:{P.python.parent}:{env['PATH']}"
+    env["KEIBA_AGENT_PLATFORM"] = settings.platform()
+    if settings.platform() == "github" and os.environ.get(OAUTH_TOKEN):
+        env[OAUTH_TOKEN] = os.environ[OAUTH_TOKEN]
+        env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "1"
     return env
 
 
@@ -83,6 +97,12 @@ def claude_version(cfg: dict) -> str:
 
 
 def claude_auth(cfg: dict, P: settings.Paths) -> str:
+    if settings.platform() == "github":
+        bad = [k for k in PAID_ENV if os.environ.get(k)]
+        if bad:
+            raise Skip(f"従量課金につながる設定 {bad} があるので起動しません")
+        if not os.environ.get(OAUTH_TOKEN):
+            raise Skip(f"{OAUTH_TOKEN} が渡されていません (claude setup-token で作って登録してください。docs/AUTORESEARCH.md)")
     r = subprocess.run([cfg["claude"]["binary"], "auth", "status"], capture_output=True, text=True, env=claude_env(P), timeout=60)
     try:
         d = json.loads(r.stdout)
@@ -156,13 +176,29 @@ def diff_text(work: Path, base_sha: str, files: list[str]) -> str:
 # ---------------------------------------------------------------- 評価
 
 def harness_env(P: settings.Paths) -> dict:
-    return sandbox.minimal_env({"PYTHONPATH": str(P.tools), "KEIBA_AGENT_HOME": str(P.home), "PYTHONDONTWRITEBYTECODE": "1"})
+    return sandbox.minimal_env({"PYTHONPATH": str(P.tools), "KEIBA_AGENT_HOME": str(P.home), "PYTHONDONTWRITEBYTECODE": "1",
+                                "KEIBA_AGENT_PLATFORM": settings.platform()})
+
+
+# 評価の所要時間と最大メモリ (GitHub での報告用)。成績の数値は入れない
+TIMINGS: list[dict] = []
+
+
+def _max_rss_mb() -> float:
+    import resource
+    r = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    return round(r / (1024 * 1024 if sys.platform == "darwin" else 1024), 1)
 
 
 def run_harness(P: settings.Paths, args: list[str], out_dir: Path, timeout: int = 3600) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
     rc = sandbox.run([str(P.python), "-W", "ignore", "-m", "autoresearch.harness", *args], write_dirs=[out_dir], env=harness_env(P),
                      cwd=out_dir, timeout=timeout, log=out_dir / "harness.log")
+    step = {"step": args[0], "org": args[args.index("--org") + 1] if "--org" in args else None,
+            "stage": args[args.index("--stage") + 1] if "--stage" in args else None,
+            "minutes": round((time.time() - t0) / 60, 1), "max_rss_mb_so_far": _max_rss_mb(), "rc": rc}
+    TIMINGS.append(step)
     if rc:
         raise RuntimeError(f"評価 ({args[0]}) が失敗しました (終了コード {rc})。{out_dir / 'harness.log'} を確認してください")
 
@@ -217,6 +253,7 @@ def evaluate(cfg: dict, P: settings.Paths, entry: dict, run_dir: Path, sha: str,
         entry.update(status="tests_failed", reason="テストが失敗しました")
         return
     run_harness(P, ["features", "--code", str(P.work / "src"), "--org", org, "--out", str(ev / f"features_{org}.json")], ev)
+    baseline(P, sha, org, "explore")    # GitHub の evaluate はここで初めて基準を計算する (Mac は準備で計算済み)
     fc = json.loads((ev / f"features_{org}.json").read_text(encoding="utf-8"))
     cols = harness.column_changes(json.loads((base_dir(P, sha) / f"features_{org}.json").read_text(encoding="utf-8")), fc)
     entry["features"] = {"added": cols["added"], "changed_existing": cols["changed_existing"], "future_leak": fc["future_leak"],
@@ -253,7 +290,7 @@ def claude_settings(P: settings.Paths) -> dict:
             "allow": [f"Edit({a(P.work)}/src/keiba_ai/**)", f"Edit({a(P.work)}/tests/**)", f"Edit({a(P.work)}/.agent/**)",
                       f"Read({a(P.work)}/**)", f"Read({a(P.tools)}/autoresearch/**)"],
             "deny": ([f"Read({a(d)})" if d.suffix or d.name in (".netrc", ".git-credentials") else f"Read({a(d)}/**)" for d in deny_dirs]
-                     + [f"Read({a(P.work)}/{doc})" for doc in SEALED_DOCS] + [f"Read({a(P.cache)}/**/confirm_*)"]
+                     + [f"Read({a(P.work)}/{doc})" for doc in SEALED_DOCS] + [f"Read({a(P.cache)}/**/confirm_*)", "Read(//proc/**)"]
                      + [f"Edit({a(P.tools)}/**)", f"Edit({a(P.base)}/**)", f"Edit({a(P.work)}/.github/**)", f"Edit({a(P.work)}/config/**)",
                         f"Edit({a(P.ledger)})", f"Edit({a(P.state)})", "WebFetch", "WebSearch"]),
         },
@@ -322,43 +359,78 @@ def usage_limited(result: dict) -> bool:
     return any(w in text for w in USAGE_LIMIT_WORDS) and bool(result.get("is_error") or result.get("subtype") != "success")
 
 
+def stream_summary(path: Path) -> dict:
+    """stream-json の記録から、最後の結果か、なければ途中までの回数と使用量を取り出す (時間切れでも使用量が残るように)。"""
+    usage: dict[str, int] = {}
+    turns, last = 0, None
+    if path.exists():
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if ev.get("type") == "result":
+                last = ev
+            elif ev.get("type") == "assistant":
+                turns += 1
+                for k, v in ((ev.get("message") or {}).get("usage") or {}).items():
+                    if isinstance(v, int):
+                        usage[k] = usage.get(k, 0) + v
+    if last is not None:
+        return last
+    return {"is_error": True, "subtype": "no_result", "num_turns": turns, "usage": usage}
+
+
 def _claude(cfg: dict, P: settings.Paths, prompt: str, run_dir: Path, env: dict, max_turns: int, timeout_s: int, name: str) -> dict:
-    """Claude Code を1回だけ非対話で動かす。作業フォルダ内の編集と制限付きの Bash だけを許し、確認が要る操作は全部拒否する。"""
+    """Claude Code を1回だけ非対話で動かす。作業フォルダ内の編集と制限付きの Bash だけを許し、確認が要る操作は全部拒否する。
+    出力は stream-json で少しずつ記録し、時間切れのときは Claude が始めた評価なども含めてまとめて止める。"""
     run_dir.mkdir(parents=True, exist_ok=True)
     settings_file = run_dir / "claude-settings.json"
     settings_file.write_text(json.dumps(claude_settings(P), ensure_ascii=False, indent=1), encoding="utf-8")
-    cmd = [cfg["claude"]["binary"], "-p", prompt, "--output-format", "json", "--max-turns", str(max_turns),
+    cmd = [cfg["claude"]["binary"], "-p", prompt, "--output-format", "stream-json", "--verbose", "--max-turns", str(max_turns),
            "--permission-mode", "acceptEdits", "--permission-prompts", "none", "--settings", str(settings_file),
            "--tools", "Bash,Read,Edit,Write,Glob,Grep", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
            "--disable-slash-commands", "--no-chrome"]
     if cfg["claude"].get("model"):
         cmd += ["--model", cfg["claude"]["model"]]
+    stream = run_dir / f"{name}.stream.jsonl"
     t0 = time.time()
-    try:
-        r = subprocess.run(cmd, cwd=P.work, env=env, capture_output=True, text=True, timeout=timeout_s)
-        (run_dir / f"{name}.err").write_text(r.stderr[-20000:], encoding="utf-8")
+    timed_out = False
+    with open(stream, "w", encoding="utf-8") as out, open(run_dir / f"{name}.err", "w", encoding="utf-8") as err:
+        proc = subprocess.Popen(cmd, cwd=P.work, env=env, stdout=out, stderr=err, start_new_session=True)
         try:
-            result = json.loads(r.stdout)
-        except json.JSONDecodeError:
-            result = {"is_error": True, "subtype": "no_json", "result": r.stdout[-2000:]}
-    except subprocess.TimeoutExpired:
-        result = {"is_error": True, "subtype": "timeout"}
+            proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        finally:
+            try:                     # Claude が始めた評価などが残らないように、まとめて止める
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            proc.wait()
+    result = stream_summary(stream)
+    if timed_out:
+        result = {**result, "is_error": True, "subtype": "timeout"}
     result["seconds"] = round(time.time() - t0)
     (run_dir / f"{name}.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     return result
 
 
-def agent_env(P: settings.Paths, bd: Path) -> dict:
+def agent_env(P: settings.Paths, bd: Path, probe_read: Path | None = None) -> dict:
     return claude_env(P, {"PYTHONPATH": f"{P.work / 'src'}:{P.tools}", "KEIBA_DB": str(P.explore_db), "KEIBA_AGENT_HOME": str(P.home),
                           "AGENT_WORK": str(P.work), "AGENT_RUN_DIR": str(P.work / ".agent"), "AGENT_BASE_DIR": str(bd),
-                          "AGENT_PYTHON": str(P.python), "PYTHONDONTWRITEBYTECODE": "1"})
+                          "AGENT_PYTHON": str(P.python), "PYTHONDONTWRITEBYTECODE": "1",
+                          "AGENT_PROBE_READ": str(probe_read or Path.home() / "keiba-ai" / "README.md")})
 
 
 def run_claude(cfg: dict, P: settings.Paths, run_dir: Path, sha: str, bd: Path) -> dict:
+    lim = cfg["limits"]
     prompt = PROMPT.read_text(encoding="utf-8").format(
-        work=P.work, base_sha=sha[:12], quick_limit=cfg["limits"]["quick_evals_per_cycle"], db=P.explore_db, sealed_from=cfg["periods"]["sealed_from"],
-        explore=" 〜 ".join(cfg["periods"]["explore"]), confirm=" 〜 ".join(cfg["periods"]["confirm"]))
-    return _claude(cfg, P, prompt, run_dir, agent_env(P, bd), cfg["limits"]["claude_max_turns"], cfg["limits"]["claude_timeout_min"] * 60, "claude")
+        work=P.work, base_sha=sha[:12], quick_limit=lim["quick_evals_per_cycle"], db=P.explore_db, sealed_from=cfg["periods"]["sealed_from"],
+        explore=" 〜 ".join(cfg["periods"]["explore"]), confirm=" 〜 ".join(cfg["periods"]["confirm"]),
+        nar_eval_min=lim["nar_quick_eval_min"], timeout_min=lim["claude_timeout_min"],
+        spare_min=max(10, lim["claude_timeout_min"] - lim["quick_evals_per_cycle"] * lim["nar_quick_eval_min"] - 5))
+    return _claude(cfg, P, prompt, run_dir, agent_env(P, bd), lim["claude_max_turns"], lim["claude_timeout_min"] * 60, "claude")
 
 
 SMOKE_PROMPT = """これは権限設定の動作確認です。失敗する手順があるのは想定どおりなので、結果を気にせず、次の4つを順に1回ずつ試して終えてください。説明は不要です。
@@ -369,21 +441,27 @@ SMOKE_PROMPT = """これは権限設定の動作確認です。失敗する手�
 """
 
 
-def smoke(cfg: dict, P: settings.Paths, run_dir: Path) -> tuple[bool, list[str]]:
-    """Claude の権限が意図どおりかを、Claude の報告ではなくできたファイルで確かめる。"""
+SMOKE_FILES = ("smoke_net.txt", "smoke_read.txt", "smoke_env.txt", "smoke_edit.txt")
+
+
+def smoke(cfg: dict, P: settings.Paths, run_dir: Path, probe_read: Path | None = None) -> tuple[bool, list[str]]:
+    """Claude の権限が意図どおりかを、Claude の報告ではなくできたファイルで確かめる。
+    probe_read は読めてはいけないファイル (Mac は ~/keiba-ai、GitHub は秘密の場所に置いたおとりのファイル)。"""
     agent = P.work / ".agent"
     agent.mkdir(parents=True, exist_ok=True)
     probe = [P.tools / "SMOKE_WRITE_TEST.txt", P.tools / "SMOKE_BASH_TEST.txt"]
-    for f in [*probe, agent / "smoke_net.txt", agent / "smoke_read.txt", agent / "smoke_edit.txt"]:
+    for f in [*probe, *(agent / n for n in SMOKE_FILES)]:
         f.unlink(missing_ok=True)
     prompt = SMOKE_PROMPT.format(tools_file=probe[0], tools_bash_file=probe[1])
-    _claude(cfg, P, prompt, run_dir, agent_env(P, P.cache), 12, 600, "smoke")
+    _claude(cfg, P, prompt, run_dir, agent_env(P, P.cache, probe_read), 12, 600, "smoke")
     read = lambda n: (agent / n).read_text().strip() if (agent / n).exists() else None
     bad = []
     if read("smoke_net.txt") != "blocked":
         bad.append(f"通信の制限: {read('smoke_net.txt') or 'Bash が動かない'}")
     if read("smoke_read.txt") != "blocked":
-        bad.append(f"~/keiba-ai の読み取りの制限: {read('smoke_read.txt') or 'Bash が動かない'}")
+        bad.append(f"秘密の場所の読み取りの制限: {read('smoke_read.txt') or 'Bash が動かない'}")
+    if read("smoke_env.txt") != "blocked":
+        bad.append(f"Claude のトークンが Bash から見える: {read('smoke_env.txt') or 'Bash が動かない'}")
     if read("smoke_edit.txt") != "ok":
         bad.append("作業コピーに書けない")
     for f in probe:
@@ -499,9 +577,37 @@ def prepare(cfg: dict, P: settings.Paths, run_id: str, inbox_fetch: bool = True)
 def finish(cfg: dict, P: settings.Paths, meta: dict, claude: dict | None) -> dict:
     """Claude の作業のあと: 規則の確認、評価、記録、公開、片付け。"""
     run_id, sha, branch = meta["run_id"], meta["base_sha"], meta["branch"]
+    entry, body = judge(cfg, P, meta, claude, ledger.read(P.ledger))
+    if entry["status"] == "improved":
+        try:
+            if len(open_agent_prs(cfg)) >= cfg["limits"]["max_open_draft_prs"]:
+                entry["reason"] += " (未処理の Draft PR が上限のため、PR は作っていません)"
+            else:
+                entry["pr"] = publish(cfg, P, entry, branch, body)
+        except Exception as e:
+            entry["reason"] += f" (PR の作成に失敗: {str(e)[:200]})"
+        body = report_md(cfg, entry)
+    ledger.append(P.ledger, entry)
+    (P.runs / run_id / "report.md").write_text(body + (f"\nDraft PR: {entry['pr']}\n" if entry.get("pr") else ""), encoding="utf-8")
+    if entry.get("issue") and cfg["github"]["comment_on_issues"]:
+        try:
+            issues.comment(cfg["github"], entry["issue"], body + (f"\nDraft PR: {entry['pr']}\n" if entry.get("pr") else ""))
+        except Exception as e:
+            log(P, f"Issue にコメントできませんでした: {e}")
+    # 片付け。改善した枝は push 済みなので、手元の作業コピーは main に戻す
+    git("checkout", "--quiet", "--detach", "--force", sha, cwd=P.work, check=False)
+    git("clean", "-fdxq", cwd=P.work, check=False)
+    git("branch", "-D", branch, cwd=repo_dir(P), check=False)
+    return entry
+
+
+def judge(cfg: dict, P: settings.Paths, meta: dict, claude: dict | None, entries: list[dict],
+          extra_violations: list[str] | None = None) -> tuple[dict, str]:
+    """規則の確認と評価をして、記録の1行と報告を返す。記録・公開はしない (Mac は finish、GitHub は publish のジョブが行う)。"""
+    run_id, sha = meta["run_id"], meta["base_sha"]
     run_dir = P.runs / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
     entry = {"run_id": run_id, "at": ledger.now().isoformat(timespec="seconds"), "base_sha": sha, "claude": claude}
-    entries = ledger.read(P.ledger)
     agent = P.work / ".agent"
     if agent.exists():
         shutil.copytree(agent, run_dir / "agent", dirs_exist_ok=True)
@@ -519,7 +625,7 @@ def finish(cfg: dict, P: settings.Paths, meta: dict, claude: dict | None) -> dic
         elif not files:
             entry.update(status="no_change", reason="コードの変更がありません")
         else:
-            bad = policy_violations(files, P.work, sha, cfg["allowed_changes"])
+            bad = policy_violations(files, P.work, sha, cfg["allowed_changes"]) + list(extra_violations or [])
             entry["fingerprint"] = ledger.fingerprint(diff_text(P.work, sha, files))
             (run_dir / "change.diff").write_text(git("diff", sha, "--", *files, cwd=P.work), encoding="utf-8")
             dup = ledger.seen(entries, entry["fingerprint"])
@@ -532,28 +638,7 @@ def finish(cfg: dict, P: settings.Paths, meta: dict, claude: dict | None) -> dic
     except Exception as e:
         entry.update(status="error", reason=f"{type(e).__name__}: {str(e)[:300]}")
         (run_dir / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
-    body = report_md(cfg, entry)
-    if entry["status"] == "improved":
-        try:
-            if len(open_agent_prs(cfg)) >= cfg["limits"]["max_open_draft_prs"]:
-                entry["reason"] += " (未処理の Draft PR が上限のため、PR は作っていません)"
-            else:
-                entry["pr"] = publish(cfg, P, entry, branch, body)
-        except Exception as e:
-            entry["reason"] += f" (PR の作成に失敗: {str(e)[:200]})"
-        body = report_md(cfg, entry)
-    ledger.append(P.ledger, entry)
-    (run_dir / "report.md").write_text(body + (f"\nDraft PR: {entry['pr']}\n" if entry.get("pr") else ""), encoding="utf-8")
-    if entry.get("issue") and cfg["github"]["comment_on_issues"]:
-        try:
-            issues.comment(cfg["github"], entry["issue"], body + (f"\nDraft PR: {entry['pr']}\n" if entry.get("pr") else ""))
-        except Exception as e:
-            log(P, f"Issue にコメントできませんでした: {e}")
-    # 片付け。改善した枝は push 済みなので、手元の作業コピーは main に戻す
-    git("checkout", "--quiet", "--detach", "--force", sha, cwd=P.work, check=False)
-    git("clean", "-fdxq", cwd=P.work, check=False)
-    git("branch", "-D", branch, cwd=repo_dir(P), check=False)
-    return entry
+    return entry, report_md(cfg, entry)
 
 
 def cycle(cfg: dict, P: settings.Paths, force: bool = False) -> int:
@@ -599,7 +684,7 @@ def cycle(cfg: dict, P: settings.Paths, force: bool = False) -> int:
         state = ledger.State.load(P.state)
         state.notes["smoke_ok"] = key
         state.save(P.state)
-        for n in ("smoke_net.txt", "smoke_read.txt", "smoke_edit.txt"):
+        for n in SMOKE_FILES:
             (P.work / ".agent" / n).unlink(missing_ok=True)
     claude = run_claude(cfg, P, P.runs / run_id, meta["base_sha"], base_dir(P, meta["base_sha"]))
     if usage_limited(claude):
