@@ -42,7 +42,8 @@ def main(argv=None) -> int:
     out = run_dir / "quick" / f"{n}_{args.org}.csv.gz"
     out.parent.mkdir(parents=True, exist_ok=True)
     py = [sys.executable, "-W", "ignore", "-m", "autoresearch.harness"]
-    print(f"簡易評価 {n}/{limit} ({args.org}, 探索期間 {cfg['periods']['explore'][0]}〜{cfg['periods']['explore'][1]} の前日まで) を実行します。地方は5分ほどかかります。", flush=True)
+    print(f"簡易評価 {n}/{limit} ({args.org}, 探索期間 {cfg['periods']['explore'][0]}〜{cfg['periods']['explore'][1]} の前日まで) を実行します。"
+          f"地方は {cfg['limits']['nar_quick_eval_min']} 分ほどかかります。", flush=True)
     feat = out.with_name(f"{n}_{args.org}_features.json")
     for cmd in (["features", "--code", str(work / "src"), "--org", args.org, "--out", str(feat)],
                 ["score", "--code", str(work / "src"), "--org", args.org, "--stage", "explore", "--out", str(out)]):

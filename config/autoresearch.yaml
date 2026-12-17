@@ -30,7 +30,11 @@ limits:
   max_cycles_per_week: 8
   min_hours_between_cycles: 4
   claude_max_turns: 60
-  claude_timeout_min: 45
+  # 12/17 に 45 分から延長。Mac の 29 回のうち 8 回が時間切れで、6 回は地方の簡易評価 (1回13〜16分) の途中、
+  # 2 回は Claude が自分で重い分析を回して簡易評価まで進めなかった。簡易評価3回 (約45分) と作業 (10〜25分) と余裕
+  claude_timeout_min: 90
+  # Claude への説明に使う、地方の簡易評価1回のおよその時間 (分)
+  nar_quick_eval_min: 15
   quick_evals_per_cycle: 3
   cycle_timeout_min: 240
   min_free_disk_gb: 5
@@ -57,3 +61,29 @@ claude:
 allowed_changes:
   modify: [src/keiba_ai/features.py, src/keiba_ai/gbm.py, src/keiba_ai/probs.py]
   add: ["tests/test_agent_*.py"]
+
+# 動く場所ごとの違い。KEIBA_AGENT_PLATFORM=github (GitHub Actions) のときは下の値で上書きする。
+# 期間・判定・変更してよいファイルはここでは変えられない (settings.load が拒否する)
+platforms:
+  github:
+    home: ~/agent
+    limits:
+      # 利用者の Claude の使用量に合わせて、週4回・1日1回まで
+      max_cycles_per_day: 1
+      max_cycles_per_week: 4
+      min_hours_between_cycles: 20
+      # GitHub の機械 (4コア) で測った簡易評価の時間に合わせる (docs/AUTORESEARCH.md)
+      claude_timeout_min: 100
+      nar_quick_eval_min: 20
+      require_ac_power: false
+    claude:
+      binary: claude
+      # claude setup-token のトークンで動かす。API キーなど従量課金の設定があれば起動しない (runner.PAID_ENV)
+      allowed_auth_methods: [claude.ai, oauth_token]
+    schedule:
+      # 定期実行で始めてよい時刻 (日本時間)。GitHub の定期実行は数時間遅れることがあるので、外れたら何もしない
+      start_window_jst: ["00:00", "04:00"]
+      # Claude が動く時間を重ねない時刻 (日本時間)。X の投稿と、解説動画づくり
+      avoid_jst: [["06:30", "07:45"], ["08:00", "10:30"]]
+      # 準備にかかるおよその時間 (分)。Claude が動く時間の見積もりに使う
+      prepare_min: 30

@@ -1,6 +1,7 @@
 """設定とパス。"""
 from __future__ import annotations
 
+import copy
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,11 +10,36 @@ import yaml
 
 TOOLS = Path(__file__).resolve().parents[1]
 CONFIG = TOOLS / "config" / "autoresearch.yaml"
+PLATFORMS = ("mac", "github")
 
 
-def load(path: Path | None = None) -> dict:
+def platform() -> str:
+    """動いている場所。GitHub Actions のワークフローが KEIBA_AGENT_PLATFORM=github を渡す。既定は Mac。"""
+    p = os.environ.get("KEIBA_AGENT_PLATFORM") or "mac"
+    if p not in PLATFORMS:
+        raise SystemExit(f"KEIBA_AGENT_PLATFORM は {PLATFORMS} のどれかにしてください: {p}")
+    return p
+
+
+def _merge(base: dict, over: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in over.items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else copy.deepcopy(v)
+    return out
+
+
+def load(path: Path | None = None, where: str | None = None) -> dict:
+    """設定を読む。platforms の下にある、動いている場所の値で上書きする (期間・判定・変更してよいファイルは上書きできない)。"""
     with open(path or CONFIG, encoding="utf-8") as f:
-        return yaml.safe_load(f)
+        cfg = yaml.safe_load(f)
+    where = where or platform()
+    over = (cfg.pop("platforms", None) or {}).get(where) or {}
+    fixed = {"periods", "protocol", "gate", "allowed_changes"} & set(over)
+    if fixed:
+        raise SystemExit(f"platforms.{where} で判定に関わる設定は変えられません: {sorted(fixed)}")
+    cfg = _merge(cfg, over)
+    cfg["platform"] = where
+    return cfg
 
 
 @dataclass(frozen=True)
