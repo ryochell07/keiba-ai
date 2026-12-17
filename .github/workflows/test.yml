@@ -17,3 +17,17 @@ jobs:
       - run: .venv/bin/python -m pytest -q
         env:
           AGENT_REQUIRE_SANDBOX: "1"
+      - name: 自動研究の評価役と同じ制限の中でもテストが通るか (通らないと、どの案もテスト失敗として記録される)
+        run: |
+          .venv/bin/python - <<'PY'
+          import sys
+          from pathlib import Path
+          from autoresearch import sandbox
+          work = Path.cwd()
+          out = work / ".sandboxed-tests"
+          env = sandbox.minimal_env({"PYTHONPATH": str(work / "src")})
+          rc = sandbox.run([str(work / ".venv/bin/python"), "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
+                           write_dirs=[work, out], env=env, cwd=work, timeout=1500, log=out / "tests.log")
+          print("\n".join((out / "tests.log").read_text().splitlines()[-15:]))
+          sys.exit(rc)
+          PY

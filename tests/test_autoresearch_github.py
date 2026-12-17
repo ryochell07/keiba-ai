@@ -117,7 +117,20 @@ def test_制限が使えないときは動かさない(monkeypatch, tmp_path):
         sandbox.check()
 
 
+def _outside_sandbox() -> bool:
+    """ホームに書けるか。評価役が候補のテストを制限の中で動かすときは書けないので、制限そのもののテストは省く
+    (制限の入れ子は試さない。ホームに書くテストがあると、どの案もテスト失敗になってしまう)。"""
+    import tempfile
+    try:
+        with tempfile.NamedTemporaryFile(dir=Path.home(), prefix=".agent-write-check-"):
+            return True
+    except OSError:
+        return False
+
+
 def _sandbox_ready() -> bool:
+    if not _outside_sandbox():
+        return False
     try:
         sandbox.check()
         return True
@@ -432,6 +445,7 @@ def test_prepare_から_publish_まで_smoke(tmp_path, monkeypatch):
     assert out["run"] == "true" and out["need_smoke"] == "true"
     meta = json.loads((tmp_path / "prep" / "meta.json").read_text())
     calls = []
+    monkeypatch.setenv("HOME", str(tmp_path / "h"))          # おとりのファイルを本物のホームに書かない
     monkeypatch.setattr(runner, "claude_auth", lambda *a: "claude.ai")
     monkeypatch.setattr(runner, "smoke", lambda cfg, P, run_dir, probe_read=None: (calls.append(probe_read), (True, []))[1])
     monkeypatch.setattr(runner, "run_claude", lambda *a: pytest.fail("smoke では Claude の本番を動かさない"))
