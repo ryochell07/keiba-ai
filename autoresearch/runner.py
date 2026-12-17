@@ -184,20 +184,33 @@ def harness_env(P: settings.Paths) -> dict:
 TIMINGS: list[dict] = []
 
 
-def _max_rss_mb() -> float:
-    import resource
-    r = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-    return round(r / (1024 * 1024 if sys.platform == "darwin" else 1024), 1)
+def _max_rss_mb(log: Path, offset: int) -> float | None:
+    """評価が最後に書いた自分の最大メモリ (MB)。制限の中のプロセスは外から測れないので、評価に書かせる。"""
+    try:
+        with open(log, "rb") as f:
+            f.seek(offset)
+            lines = f.read().decode("utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return None
+    for line in reversed(lines):
+        if line.startswith(harness.MAXRSS_MARK + " "):
+            try:
+                return float(line.split()[1])
+            except (IndexError, ValueError):
+                return None
+    return None
 
 
 def run_harness(P: settings.Paths, args: list[str], out_dir: Path, timeout: int = 3600) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
+    log = out_dir / "harness.log"
+    offset = log.stat().st_size if log.exists() else 0
     t0 = time.time()
     rc = sandbox.run([str(P.python), "-W", "ignore", "-m", "autoresearch.harness", *args], write_dirs=[out_dir], env=harness_env(P),
-                     cwd=out_dir, timeout=timeout, log=out_dir / "harness.log")
+                     cwd=out_dir, timeout=timeout, log=log)
     step = {"step": args[0], "org": args[args.index("--org") + 1] if "--org" in args else None,
             "stage": args[args.index("--stage") + 1] if "--stage" in args else None,
-            "minutes": round((time.time() - t0) / 60, 1), "max_rss_mb_so_far": _max_rss_mb(), "rc": rc}
+            "minutes": round((time.time() - t0) / 60, 1), "max_rss_mb": _max_rss_mb(log, offset), "rc": rc}
     TIMINGS.append(step)
     if rc:
         raise RuntimeError(f"評価 ({args[0]}) が失敗しました (終了コード {rc})。{out_dir / 'harness.log'} を確認してください")

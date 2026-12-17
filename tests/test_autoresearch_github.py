@@ -490,3 +490,13 @@ def test_改善した案だけ_Draft_PR_を作り記録する(tmp_path, monkeypa
     assert rc == 0 and made == ["agent/r1"] and comments == [3]
     assert ledger.read(P.ledger)[0]["pr"] == "https://github.com/x/pull/9"
     assert ledger.State.load(P.state).paused_until                                          # 利用上限に当たったら止まる
+
+
+def test_評価の最大メモリは評価自身が書いた値を読む(tmp_path):
+    log = tmp_path / "harness.log"
+    log.write_text("$ old\nMAXRSS_MB 999.0\n")
+    offset = log.stat().st_size
+    with open(log, "a") as f:
+        f.write("$ new\n{}\nMAXRSS_MB 6543.2\n")
+    assert runner._max_rss_mb(log, offset) == 6543.2
+    assert runner._max_rss_mb(log, log.stat().st_size) is None           # 書かれていなければ不明のまま
