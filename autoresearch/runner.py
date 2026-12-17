@@ -287,8 +287,10 @@ def claude_settings(P: settings.Paths) -> dict:
     return {
         "permissions": {
             "defaultMode": "acceptEdits",
+            # Bash は下の sandbox の中でだけ動く (制限なしの実行は不可)。GitHub ではトークンを Bash に渡さない設定
+            # (SUBPROCESS_ENV_SCRUB) で許可モードが default に固定され、sandbox の自動許可が効かないので、明記する
             "allow": [f"Edit({a(P.work)}/src/keiba_ai/**)", f"Edit({a(P.work)}/tests/**)", f"Edit({a(P.work)}/.agent/**)",
-                      f"Read({a(P.work)}/**)", f"Read({a(P.tools)}/autoresearch/**)"],
+                      f"Read({a(P.work)}/**)", f"Read({a(P.tools)}/autoresearch/**)", "Bash"],
             "deny": ([f"Read({a(d)})" if d.suffix or d.name in (".netrc", ".git-credentials") else f"Read({a(d)}/**)" for d in deny_dirs]
                      + [f"Read({a(P.work)}/{doc})" for doc in SEALED_DOCS] + [f"Read({a(P.cache)}/**/confirm_*)", "Read(//proc/**)"]
                      + [f"Edit({a(P.tools)}/**)", f"Edit({a(P.base)}/**)", f"Edit({a(P.work)}/.github/**)", f"Edit({a(P.work)}/config/**)",
