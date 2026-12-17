@@ -210,6 +210,9 @@ def test_Claude_の設定():
     sb = s["sandbox"]
     assert sb["enabled"] and sb["allowUnsandboxedCommands"] is False and sb["failIfUnavailable"] and sb["network"]["allowedDomains"] == []
     assert s["permissions"]["defaultMode"] == "acceptEdits"
+    # Bash を許すのは sandbox の中でだけ動くから。Edit・Write は作業コピーの中の決まった場所だけ
+    assert "Bash" in s["permissions"]["allow"] and not any(r.startswith(("Write", "WebFetch")) for r in s["permissions"]["allow"])
+    assert all(r == "Bash" or str(P.work) in r or str(P.tools) + "/autoresearch" in r for r in s["permissions"]["allow"])
     deny = "\n".join(sb["filesystem"]["denyRead"])
     for p in ("keiba-ai", "keiba-research", ".ssh", ".config/gh", "Keychains", str(P.db), str(P.ledger), str(P.runs), "lab_summary.json"):
         assert p in deny, p

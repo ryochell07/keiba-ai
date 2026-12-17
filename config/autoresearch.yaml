@@ -78,6 +78,8 @@ platforms:
       require_ac_power: false
     claude:
       binary: claude
+      # Mac 版と同じモデル。setup-token のトークンの既定は別のモデルになるため明記する
+      model: claude-opus-5-5
       # claude setup-token のトークンで動かす。API キーなど従量課金の設定があれば起動しない (runner.PAID_ENV)
       allowed_auth_methods: [claude.ai, oauth_token]
     schedule:
