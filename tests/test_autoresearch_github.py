@@ -163,7 +163,8 @@ def test_制限の中では通信も外への書き込みも秘密の読み取�
 @pytest.mark.skipif(not sys.platform.startswith("linux") or not _sandbox_ready(), reason="Linux の bwrap だけ")
 def test_Linux_では終わると中のプロセスも止まる(tmp_path):
     marker = tmp_path / "out" / "alive.txt"
-    code = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time, pathlib; time.sleep(3); pathlib.Path({str(marker)!r}).write_text(\"x\")'])"
+    child = f"import time, pathlib; time.sleep(3); pathlib.Path({json.dumps(str(marker))}).write_text('x')"
+    code = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {json.dumps(child)}])"
     rc = sandbox.run([sys.executable, "-c", code], write_dirs=[tmp_path / "out"], env=sandbox.minimal_env(), cwd=tmp_path, timeout=30,
                      log=tmp_path / "log")
     time.sleep(5)
