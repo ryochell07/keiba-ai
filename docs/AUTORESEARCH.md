@@ -11,6 +11,13 @@ GitHub Actions のワークフロー `autoresearch` で動きます (2026-12 に
 Mac 版 (`~/keiba-agent`、launchd) は止めてあり、戻すこともできます (「Mac 版に戻す」)。
 毎日の予想・オッズ更新 (daily / raceday / backfill) とは別のワークフローで、本番の状態 (`state` のリリース、`KEIBA_STATE_KEY`) は使いません。
 
+切り替えの記録 (2026-12-17):
+
+- GitHub で権限の確認 (smoke) が合格。過去の実験3件 (中央 improved・中央 confirm_failed・地方 explore_failed) を評価し直し、合否と数値が Mac と一致
+- 1サイクルの試運転は最後まで動き、記録が30件から31件に増えた。ただし評価は tests_failed で、原因は候補ではなく、評価役の制限の中でホームに書こうとしたテスト2件 (PR #20 で修正)
+- 22:06 に Mac 版を止めた (`uninstall.sh`)。GitHub 版は PR #20 を取り込んでから `AUTORESEARCH_ENABLED=true` にした
+- Mac 版の記録 (30件・回数) はリリースに引き継ぎ済み。Mac 版の回数も週4回の上限に数えるので、GitHub 版の最初の研究は Mac 版の回数が7日を過ぎてから
+
 ### GitHub 版のジョブ
 
 1サイクルを4つのジョブに分け、**Claude が動く機械には確認期間のデータを置きません** (Mac 版は同じ機械で `sandbox-exec` によって隠していました)。
