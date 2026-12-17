@@ -72,9 +72,10 @@ platforms:
       max_cycles_per_day: 1
       max_cycles_per_week: 4
       min_hours_between_cycles: 20
-      # GitHub の機械 (4コア) で測った簡易評価の時間に合わせる (docs/AUTORESEARCH.md)
-      claude_timeout_min: 100
-      nar_quick_eval_min: 20
+      # GitHub の機械 (4コア) で 12/17 に測った地方の評価は1回約5分 (特徴量の検査0.5分 + 採点4.2分)。
+      # 簡易評価3回 (約15分) と Claude の作業 (Mac で10〜25分) と余裕 (20分) を足した分だけにする
+      claude_timeout_min: 60
+      nar_quick_eval_min: 6
       require_ac_power: false
     claude:
       binary: claude

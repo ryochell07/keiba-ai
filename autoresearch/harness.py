@@ -389,7 +389,17 @@ def main(argv=None) -> int:
         res = analyze(read_rows(args.rows))
         args.out.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps(res, ensure_ascii=False, default=str)[:4000])
+    print(f"{MAXRSS_MARK} {max_rss_mb()}", flush=True)     # 実行役が所要の報告に使う (制限の外からは測れないため)
     return 0
+
+
+MAXRSS_MARK = "MAXRSS_MB"
+
+
+def max_rss_mb() -> float:
+    import resource
+    r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return round(r / (1024 * 1024 if sys.platform == "darwin" else 1024), 1)
 
 
 if __name__ == "__main__":

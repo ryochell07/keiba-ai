@@ -179,7 +179,7 @@ def cmd_prepare(a, cfg: dict, P: settings.Paths) -> int:
         shutil.copytree(runner.base_dir(P, sha), out / "base", dirs_exist_ok=True)
         write_json(out / "timings.json", runner.TIMINGS)
         for t in runner.TIMINGS:
-            say(f"基準の採点 {t['org']} {t['step']} {t['stage'] or ''}: {t['minutes']} 分、最大メモリ {t['max_rss_mb_so_far']} MB")
+            say(f"基準の採点 {t['org']} {t['step']} {t['stage'] or ''}: {t['minutes']} 分、最大メモリ {t['max_rss_mb']} MB")
     write_json(out / "meta.json", meta)
     set_outputs({"run": "true", "run_id": run_id, "base_sha": sha, "need_smoke": str(need_smoke).lower()})
     say(f"始めます: {a.mode} {run_id} (main {sha[:12]}、権限の確認 {'あり' if need_smoke else 'なし'})")
@@ -357,7 +357,7 @@ def cmd_evaluate(a, cfg: dict, P: settings.Paths) -> int:
         say(f"評価の結果: {entry['status']}")
     result["timings"] = runner.TIMINGS
     for t in runner.TIMINGS:
-        say(f"評価 {t['org']} {t['step']} {t['stage'] or ''}: {t['minutes']} 分、最大メモリ {t['max_rss_mb_so_far']} MB")
+        say(f"評価 {t['org']} {t['step']} {t['stage'] or ''}: {t['minutes']} 分、最大メモリ {t['max_rss_mb']} MB")
     write_json(out / "evaluate.json", result)
     if P.runs.exists():
         shutil.copytree(P.runs, out / "runs", dirs_exist_ok=True)
@@ -384,7 +384,7 @@ def _reeval(cfg: dict, P: settings.Paths, src: Path, out: Path) -> int:
         rows.append(row)
         say(f"再評価 {rid} ({row['org']}): Mac {row['mac_status']} / GitHub {row['github_status']} → {'一致' if row['match'] else '不一致'}")
         for t in runner.TIMINGS:
-            say(f"  {t['org']} {t['step']} {t['stage'] or ''}: {t['minutes']} 分、最大メモリ {t['max_rss_mb_so_far']} MB")
+            say(f"  {t['org']} {t['step']} {t['stage'] or ''}: {t['minutes']} 分、最大メモリ {t['max_rss_mb']} MB")
     write_json(out / "reeval-result.json", rows)
     if P.runs.exists():
         shutil.copytree(P.runs, out / "runs", dirs_exist_ok=True)
