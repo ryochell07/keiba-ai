@@ -17,6 +17,8 @@ from .gbm import RaceModel, softmax_by_race
 # 同じ時点区分の中でオッズだけが変わった場合に、次の記録まで空ける分数。容量を抑えるため
 MIN_GAP_MIN = {"day_before": 720, "morning": 60, "t30": 10, "t10": 5, "last": 0, "unknown": 60}
 TIME_POINTS = ("day_before", "morning", "t30", "t10", "last")
+# 単勝オッズの揃い方。上がったときは間隔を待たずに記録する (should_record)
+ODDS_RANK = {"none": 0, "partial": 1, "complete": 2}
 
 
 def time_point(now: datetime, post: datetime | None, race_date: str) -> tuple[str, float | None]:
@@ -51,15 +53,19 @@ def input_hash(model_id: str, bundle_id: str, feature_hash: str, odds: list) -> 
     return hashlib.sha256(raw).hexdigest()
 
 
-def should_record(con: sqlite3.Connection, race_id: str, tp: str, model_id: str, ihash: str, feature_hash: str, predicted_at: str, now: datetime) -> bool:
+def should_record(con: sqlite3.Connection, race_id: str, tp: str, model_id: str, ihash: str, feature_hash: str, predicted_at: str, now: datetime,
+                  odds_status: str | None = None) -> bool:
     """入力が同じなら確率も同じなので記録しない。オッズだけの変化は時点ごとの間隔を空ける。
-    前日は当日の結果が入るたびに特徴量が変わるので、特徴量の変化でも間隔を空ける。"""
+    前日は当日の結果が入るたびに特徴量が変わるので、特徴量の変化でも間隔を空ける。
+    ただし、単勝オッズが新しく揃った (なし → 一部 → 全部) ときは、発売開始後の表示が古いままにならないよう間隔を待たない。"""
     last = con.execute("SELECT * FROM prediction_run WHERE race_id=? AND predicted_at<=? ORDER BY predicted_at DESC, rowid DESC LIMIT 1", (race_id, predicted_at)).fetchone()
     if last is None or last["time_point"] != tp or last["model_version_id"] != model_id:
         return True
     if last["input_hash"] == ihash:
         return False
     if tp != "day_before" and last["feature_hash"] != feature_hash:
+        return True
+    if odds_status is not None and ODDS_RANK.get(odds_status, 0) > ODDS_RANK.get(last["odds_status"] or "none", 0):
         return True
     return (now - datetime.fromisoformat(last["predicted_at"])).total_seconds() / 60 >= MIN_GAP_MIN.get(tp, 60)
 

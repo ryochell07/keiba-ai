@@ -21,7 +21,7 @@ from charset_normalizer import from_bytes
 from .. import config
 from ..db import JST, now_jst
 from ..http import FetchBlocked, FetchFailed, FetchStop, PoliteClient
-from ..capture import exotics_due, win_place_due
+from ..capture import exotics_due, opened, win_place_due
 from ..failures import is_fatal, record_failure
 from ..ingest import save_odds, save_race
 from .base import EntryRec, OddsRec, PayoutRec, Provider, RaceRec
@@ -402,8 +402,14 @@ class NarCsvProvider(Provider):
                 return False
             if rid not in due:
                 mins = (datetime.fromisoformat(f"{now.date().isoformat()}T{post}:00+09:00") - now).total_seconds() / 60
-                due[rid] = (win_place_due(con, rid, mins, now), exotics_due(con, rid, mins, now, exotics_within_min))
-            return due[rid][0] if rec.bet_type in ("win", "place") else due[rid][1]
+                due[rid] = (win_place_due(con, rid, mins, now), exotics_due(con, rid, mins, now, exotics_within_min),
+                            mins > 0 and not opened(con, rid))
+            wp, ex, waiting = due[rid]
+            if rec.bet_type in ("win", "place"):
+                # 発売前 (0 だけ) のあとで初めて付いたオッズは、発走まで遠くてもすぐ保存する。
+                # 当日ファイルは毎回まとめて取っているので、提供元への要求は増えない
+                return wp or (waiting and (rec.odds or 0) > 0)
+            return ex
 
         odds = fetch_file("Odds", "odds_file", "odds", keep)
         return {"races": race.get("races", 0), "odds": odds.get("odds", 0), "skipped": bool(odds.get("skipped")), "failed": failed}

@@ -273,6 +273,37 @@ def test_オッズ0だけのレースは市場を使わずオッズなしとし�
     assert tuple(h) == (None, None, None, None)
 
 
+def test_オッズ0の買い目は期待値を出さずオッズ未取得と表示する(world):
+    con, _ = world
+    r, _ = _future(np.random.default_rng(8), "09", 10)
+    r.race_date, r.post_time = "2030-03-19", "16:00"
+    save_race(con, r, observed_at="2030-03-19T08:00:00+09:00")
+    zero = [OddsRec("win", str(u), 0.0) for u in range(1, 9)] + [OddsRec("place", str(u), 0.0, 0.0) for u in range(1, 9)]
+    save_odds(con, r.race_id, zero, "2030-03-19T08:30:00+09:00", False, "t")    # 発売前
+    predict_races(con, "JRA", "2030-03-19", at="2030-03-19T09:00:00+09:00")
+    rows = con.execute("SELECT bet_type,odds,ev,ev_max,status FROM prediction_display WHERE race_id=? AND bet_type IN ('win','place')", (r.race_id,)).fetchall()
+    assert rows and all((x["odds"], x["ev"], x["ev_max"], x["status"]) == (None, None, None, "オッズ未取得") for x in rows)   # -100% にしない
+
+
+def test_単勝オッズが揃ったら間隔を待たずに予測を出し直す(world):
+    con, _ = world
+    r, _ = _future(np.random.default_rng(9), "09", 9)
+    r.race_date, r.post_time = "2030-03-19", "16:00"
+    save_race(con, r, observed_at="2030-03-19T08:00:00+09:00")
+    win = lambda v, at: save_odds(con, r.race_id, [OddsRec("win", str(u), v + u / 10) for u in range(1, 9)], f"2030-03-19T{at}:00+09:00", False, "t")
+    runs = lambda: con.execute("SELECT odds_status FROM prediction_run WHERE race_id=? ORDER BY predicted_at", (r.race_id,)).fetchall()
+    predict_races(con, "JRA", "2030-03-19", at="2030-03-19T09:00:00+09:00")
+    assert [x[0] for x in runs()] == ["none"]
+    win(3.0, "09:10")                                                          # 発売開始 (朝の間隔60分より前)
+    predict_races(con, "JRA", "2030-03-19", at="2030-03-19T09:15:00+09:00")
+    assert [x[0] for x in runs()] == ["none", "complete"]
+    ev = con.execute("SELECT ev FROM prediction_display WHERE race_id=? AND bet_type='win'", (r.race_id,)).fetchall()
+    assert ev and all(x[0] is not None for x in ev)
+    win(4.0, "09:25")                                                          # オッズが動いただけなら朝は60分おきのまま
+    predict_races(con, "JRA", "2030-03-19", at="2030-03-19T09:30:00+09:00")
+    assert len(runs()) == 2
+
+
 def test_前日は特徴量が変わっても間隔を空けて記録する(world):
     con, _ = world
     r, _ = _future(np.random.default_rng(7), "09", 11)
