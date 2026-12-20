@@ -102,7 +102,7 @@ def predict_races(con: sqlite3.Connection, org: str, from_date: str | None = Non
             fh, payload = ledger.encode_inputs(X_all.iloc[pos], um)
             odds_sig = [[r["odds"] if r else None, r["captured_at"] if r else None] for r in win_rec]
             ih = ledger.input_hash(mid, bundle["bundle_id"], fh, odds_sig)
-            if not ledger.should_record(con, rid, tp, mid, ih, fh, predicted_at, now_dt):
+            if not ledger.should_record(con, rid, tp, mid, ih, fh, predicted_at, now_dt, status):
                 stats["skipped_unchanged"] += 1
                 continue
             mean_s = members[pos].mean(axis=1)
@@ -151,6 +151,8 @@ def predict_races(con: sqlite3.Connection, org: str, from_date: str | None = Non
                 for combo, prob in full.items():
                     std = float(np.std([pm[bet_type].get(combo, 0.0) for pm in per_member])) if len(per_member) > 1 else None
                     o = odds.get((bet_type, combo))
+                    if o and not (o["odds"] or 0) > 0:
+                        o = None    # 0 は発売前か票なし。期待値は出さず「オッズ未取得」と表示する
                     ev, ev_max = expected(prob, o["odds"] if o else None, o["odds_max"] if o else None)
                     flags, conf = make_flags(prob, std, avg_runs, o, ev, verified.get(bet_type), now_dt, past_roi.get(bet_type))
                     con.execute("""INSERT INTO prediction_display(race_id,bet_type,combo,model_version_id,prediction_id,predicted_at,prob,prob_std,

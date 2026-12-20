@@ -164,3 +164,48 @@ def test_再取込でも結果が重複しない(con, tmp_path):
     n = con.execute("SELECT COUNT(*) FROM result").fetchone()[0]
     import_zip(con, z, force=True)
     assert con.execute("SELECT COUNT(*) FROM result").fetchone()[0] == n
+
+
+def test_発売が始まったら遠いレースでも最初のオッズをすぐ保存する(con, monkeypatch):
+    """当日ファイルは毎回まとめて取るので、保存を早めても提供元への要求は増えない。"""
+    from datetime import datetime as real_dt, timedelta, timezone
+    from conftest import make_race
+    from keiba_ai.ingest import save_odds, save_race
+    from keiba_ai.providers import nar_csv
+    from keiba_ai.providers.base import OddsRec
+
+    jst = timezone(timedelta(hours=9))
+    clock = {"now": real_dt(2030, 3, 2, 9, 30, tzinfo=jst)}
+
+    class Clock(real_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["now"]
+
+    r = make_race("2030-03-02", course="30", finished=False, org="NAR", seed=3)
+    r.post_time = "15:00"
+    save_race(con, r)
+    rid = con.execute("SELECT race_id FROM race").fetchone()[0]
+    file_odds = {"v": 0.0}
+
+    def fake_import(con_, raw, name, odds_filter=None, on_error=None, **kw):
+        if odds_filter is None:
+            return {"races": 1}
+        recs = [OddsRec("win", str(u), file_odds["v"] + u if file_odds["v"] else 0.0) for u in range(1, 9)]
+        kept = [o for o in recs if odds_filter(rid, o)]
+        return {"odds": save_odds(con_, rid, kept, clock["now"].isoformat(timespec="seconds"), False, "nar_csv")}
+
+    monkeypatch.setattr(nar_csv, "datetime", Clock)
+    monkeypatch.setattr(nar_csv, "import_bytes", fake_import)
+    prov = nar_csv.NarCsvProvider({})
+    monkeypatch.setattr(prov, "_download", lambda *a, **k: b"")
+    count = lambda: con.execute("SELECT COUNT(*), SUM(odds>0) FROM odds_snapshot WHERE race_id=?", (rid,)).fetchone()
+    assert prov.capture_today(con)["odds"] == 8 and tuple(count()) == (8, 0)      # 最初は発売前の 0 を1回だけ残す
+    clock["now"] += timedelta(minutes=5)
+    assert prov.capture_today(con)["odds"] == 0                                   # 発売前のままなら保存しない
+    file_odds["v"] = 2.0
+    clock["now"] += timedelta(minutes=5)
+    assert prov.capture_today(con)["odds"] == 8 and tuple(count()) == (16, 8)     # 発売開始: 遠くてもすぐ保存
+    file_odds["v"] = 3.0
+    clock["now"] += timedelta(minutes=5)
+    assert prov.capture_today(con)["odds"] == 0                                   # そのあとは今までどおり約1時間おき

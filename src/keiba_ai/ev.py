@@ -17,7 +17,7 @@ TAKEOUT = {"win": 0.20, "place": 0.20, "bracket_quinella": 0.225, "quinella": 0.
 
 def expected(prob: float, odds: float | None, odds_max: float | None = None) -> tuple[float | None, float | None]:
     """期待値比率 = 確率 × オッズ − 1。複勝・ワイドは下限と上限の 2 値を返す。"""
-    if odds is None:
+    if odds is None or odds <= 0:      # 0 は発売前か票なし
         return None, None
     low = prob * odds - 1
     return low, (prob * odds_max - 1 if odds_max is not None else low)

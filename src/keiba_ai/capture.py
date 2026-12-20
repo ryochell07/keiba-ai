@@ -22,6 +22,12 @@ def win_place_due(con: sqlite3.Connection, race_id: str, mins_to_post: float, no
     return age is None or age >= (NEAR_GAP_MIN if mins_to_post <= CLOSE_MIN else FAR_GAP_MIN)
 
 
+def opened(con: sqlite3.Connection, race_id: str) -> bool:
+    """単勝か複勝で 0 より大きいオッズを1度でも保存したか。0 は発売前か票なしなので数えない。"""
+    return con.execute("SELECT 1 FROM odds_snapshot WHERE race_id=? AND is_final=0 AND bet_type IN ('win','place') AND odds>0 LIMIT 1",
+                       (race_id,)).fetchone() is not None
+
+
 def exotics_due(con: sqlite3.Connection, race_id: str, mins_to_post: float, now: datetime, within_min: int = 15) -> bool:
     """組み合わせ券種は容量が大きいので、発走が近い時に1回だけ保存する。"""
     if not 0 < mins_to_post <= within_min:
