@@ -17,6 +17,7 @@ JRA HTML / 公式CSV     (providers/base.py)        (schema.sql)         │
 | `config/nar_columns.yaml` | 地方CSVのカラム定義。仕様変更時はここを直す |
 | `ingest.py` | 整合性チェックとDB保存 |
 | `features.py` | 特徴量。学習と予測で共通 |
+| `rating.py` | 対戦相手の強さをならした馬・騎手・調教師の能力値。開催日ごとに更新し、特徴量 `x_rt_` のもとになる |
 | `gbm.py` | Plackett-Luce目的関数のLightGBM、位置別温度の推定 |
 | `probs.py` | 全券種の確率、候補の絞り込み |
 | `ev.py` | 期待値、注意フラグ、信頼度 |
