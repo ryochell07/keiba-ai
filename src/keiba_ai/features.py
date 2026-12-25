@@ -15,12 +15,15 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
+from .rating import horse_ratings, within_race
+
 CATEGORICAL = ["course_code", "surface", "going", "weather", "direction", "sex", "weight_rule", "race_kind",
                "grade", "category", "x_course_dist", "x_cond_age"]
 # 追加特徴量のグループ。採否は実験 (keiba lab groups) の結果で決める
 GROUPS = {"speed": "x_speed_", "apt": "x_apt_", "opp": "x_opp_", "pace": "x_pace_", "jk": "x_jk_",
-          "course": "x_course_", "day": "x_day_", "cond": "x_cond_", "pastmkt": "x_pastmkt_"}
-ADOPTED_GROUPS: tuple[str, ...] = ("speed", "apt", "opp", "jk")  # 2026-11-06 の封鎖テストで採用
+          "course": "x_course_", "day": "x_day_", "cond": "x_cond_", "pastmkt": "x_pastmkt_", "rating": "x_rt_"}
+# speed〜jk は 2026-11-06 の封鎖テストで採用。rating は探索期間と確認期間の両方で改善したので追加 (docs/IMPROVEMENT_REPORT.md)
+ADOPTED_GROUPS: tuple[str, ...] = ("speed", "apt", "opp", "jk", "rating")
 NUMERIC_RACE = ["distance", "dist_bucket", "n_runners", "race_no", "month", "waku", "umaban", "umaban_ratio",
                 "class_ord", "age", "carried_weight", "body_weight", "body_weight_diff", "weight_ratio"]
 # 発走直前まで確定しない項目。朝の予測では欠損になるので、学習時に一定割合を欠損にして慣らす。
@@ -273,6 +276,38 @@ def _extra_features(d: pd.DataFrame, feats: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(x, index=d.index)
 
 
+def _rating_features(d: pd.DataFrame) -> pd.DataFrame:
+    """対戦相手の強さをならした能力値と、その物差しで測った近走。perf はレース後に決まる値なので、必ず前走以前にずらして使う。"""
+    r = horse_ratings(d)
+    rid, horse = d["race_id"], d["horse_id"]
+    x: dict[str, pd.Series] = {"x_rt_horse": r["horse"], "x_rt_logvar": np.log(r["var"].clip(upper=10)), "x_rt_jockey": r["jockey"], "x_rt_trainer": r["trainer"]}
+    for k, v in within_race(r["horse"], rid, r["jockey"] + r["trainer"]).items():
+        x[f"x_rt_{k}"] = v
+    x["x_rt_horse_rel"] = within_race(r["horse"], rid)["rel"]
+    field = r["horse"].groupby(rid, sort=False).transform("mean")
+    x["x_rt_field"] = field
+    # --- 近走の走りを、今回の相手の平均との差で表す ---
+    prev = r["perf"].groupby(horse, sort=False).shift(1)
+    roll = lambda w: prev.groupby(horse, sort=False).rolling(w, min_periods=1)
+    near = {"last": prev, "last2": r["perf"].groupby(horse, sort=False).shift(2), "m3": roll(3).mean().droplevel(0),
+            "best5": roll(5).max().droplevel(0), "med10": roll(10).median().droplevel(0)}
+    for k, v in near.items():
+        x[f"x_rt_perf_{k}"] = v - field
+    x["x_rt_perf_sd10"] = roll(10).std().droplevel(0)
+    x["x_rt_perf_trend"] = near["m3"] - near["med10"]
+    for k in ("last", "m3", "best5"):
+        x[f"x_rt_perf_{k}_rel"] = within_race(x[f"x_rt_perf_{k}"], rid)["rel"]
+    # --- 条件ごとに、能力値より走ったか (前走までの平均。件数が少ないほど 0 に寄せる) ---
+    over = r["perf"] - r["horse"]
+    dist = pd.cut(d["distance"], [0, 1000, 1300, 1500, 1700, 2100, 9999], labels=False)
+    for key, name in ((d["course_code"], "course"), (dist, "dist"), (d["going"].fillna("?"), "going"), (d["surface"].fillna("?"), "surface"), (d["jockey_id"].fillna("?"), "jockey")):
+        by = [horse, key]
+        total = over.fillna(0).groupby(by, sort=False, dropna=False).cumsum() - over.fillna(0)
+        n = over.notna().astype(float).groupby(by, sort=False, dropna=False).cumsum() - over.notna()
+        x[f"x_rt_apt_{name}"] = total / (n + 3)
+    return pd.DataFrame(x, index=d.index)
+
+
 def build_features(df: pd.DataFrame) -> pd.DataFrame:
     """load_frame の結果 (将来レースを含んでよい) から特徴量を作る。行順は入力と同じ。"""
     d = df.copy()
@@ -348,7 +383,7 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
     extra.update({c: d[c] for c in CATEGORICAL if not c.startswith("x_")})
     extra.update({c: d[c] if c in d else pd.Series(np.nan, index=d.index) for c in MARKET})
     feats = pd.concat([feats.copy(), pd.DataFrame(extra, index=d.index)], axis=1)
-    feats = pd.concat([feats, _extra_features(d, feats)], axis=1)
+    feats = pd.concat([feats, _extra_features(d, feats), _rating_features(d)], axis=1)
     assert_no_forbidden(feats.columns)
     return feats
 
