@@ -13,6 +13,7 @@ sources:
     license_note: >
       robots.txt は全パス許可(2026-11-05確認)。著作物は私的使用の範囲を超える利用に許諾が必要。
       取得データの再配布・公開は不可。/sitepolicy/ は403で未確認のため定期的に再確認すること。
+      2026-12-09 から HTTP 403 で取得を断られている。拒否は回避しない (docs/DATA_SOURCES.md)。
     permission: {status: none, evidence: ""}
   nar_csv:
     enabled: true

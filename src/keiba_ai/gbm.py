@@ -16,6 +16,10 @@ from .features import FeatureSpec, mask_late_info
 # 調整期間 (2025-03〜08) の Optuna で選択。封鎖テストは使っていない
 PARAMS = dict(learning_rate=0.0312, num_leaves=58, min_data_in_leaf=364, feature_fraction=0.592, bagging_fraction=0.856,
               bagging_freq=1, lambda_l2=2.68, verbosity=-1, num_threads=0)
+# 乱数だけを変えたモデルは間違え方が似る。分割点を無作為に選ぶ木を同じ数だけ足して平均し、ばらつきを減らす。
+# 地方だけに使う。中央では改善を確認できなかった (docs/IMPROVEMENT_REPORT.md)
+EXTRA_MEMBERS = {"NAR": dict(extra_trees=True, feature_fraction=0.8, learning_rate=0.05)}
+MIN_SEEDS_FOR_EXTRA = 3    # 1本だけで比べる自動研究や試し学習には足さない
 TOP_K_WEIGHTS = (1.0, 0.7, 0.5)
 ROUNDS = 2500              # 木の本数の上限。800 では地方が早期終了の前に上限に達していた
 REFIT_SCALE = 1.15         # 検証分を足して学習し直すとき、データが増える分だけ木を増やす倍率
@@ -180,7 +184,10 @@ def train_race_model(frame: pd.DataFrame, feats: pd.DataFrame, org: str, n_seeds
     va_idx, va_mask, va_ord = order_matrix(va_f)
     all_idx, all_mask, all_ord = order_matrix(frame) if refit else (None, None, None)
     best_rounds, refit_rounds, va_members = [], [], []
-    for seed in range(n_seeds):
+    members = [(seed, {}) for seed in range(n_seeds)]
+    if org in EXTRA_MEMBERS and n_seeds >= MIN_SEEDS_FOR_EXTRA:
+        members += [(seed, EXTRA_MEMBERS[org]) for seed in range(n_seeds)]
+    for seed, own in members:
         Xt = spec.transform(mask_late_info(feats[~is_valid].reset_index(drop=True), tr_f["race_id"], seed=seed))
         dtrain = lgb.Dataset(Xt, free_raw_data=False, categorical_feature=spec.categorical)
         dvalid = lgb.Dataset(Xv, reference=dtrain, free_raw_data=False, categorical_feature=spec.categorical)
@@ -191,7 +198,7 @@ def train_race_model(frame: pd.DataFrame, feats: pd.DataFrame, org: str, n_seeds
         def metric(preds, _ds):
             return "pl_nll", pl_nll(preds, va_idx, va_mask, va_ord), False
 
-        train_params = {**PARAMS, **(params or {}), "seed": seed + 1}
+        train_params = {**PARAMS, **own, **(params or {}), "seed": seed + 1}
         booster = lgb.train({**train_params, "objective": obj}, dtrain, rounds, valid_sets=[dvalid],
                             feval=metric, callbacks=[lgb.early_stopping(60, verbose=False)])
         best_rounds.append(booster.best_iteration)
@@ -215,7 +222,8 @@ def train_race_model(frame: pd.DataFrame, feats: pd.DataFrame, org: str, n_seeds
                      "valid_pl_nll": pl_nll(va_scores, va_idx, va_mask, va_ord, model.taus),
                      "tree_train_end": (frame if refit else tr_f)["race_date"].max(), "valid_start": va_f["race_date"].min(), "valid_end": va_f["race_date"].max(),
                      "rounds_cap": rounds, "refit": refit, "refit_rounds": refit_rounds,
-                     "hyperparams": {k: v for k, v in {**PARAMS, **(params or {})}.items() if k not in ("verbosity", "num_threads")}}
+                     "hyperparams": {**{k: v for k, v in {**PARAMS, **(params or {})}.items() if k not in ("verbosity", "num_threads")},
+                                     "members": [own for _, own in members]}}
     return model
 
 

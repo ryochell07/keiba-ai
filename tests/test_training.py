@@ -5,7 +5,7 @@ import pytest
 
 from keiba_ai.db import connect
 from keiba_ai.features import build_features, load_frame
-from keiba_ai.gbm import REFIT_SCALE, ROUNDS, fit_taus, order_matrix, pl_nll, train_race_model
+from keiba_ai.gbm import EXTRA_MEMBERS, REFIT_SCALE, ROUNDS, fit_taus, order_matrix, pl_nll, train_race_model
 from keiba_ai.ingest import save_race
 from keiba_ai.providers.base import EntryRec, RaceRec
 
@@ -113,3 +113,19 @@ def test_学習し直さない指定では従来どおり検証分を学習し�
     idx, mask, orders = order_matrix(frame[valid].reset_index(drop=True).assign(finish_pos=lambda d: pd.to_numeric(d["finish_pos"])))
     vx = feats[valid].reset_index(drop=True)
     assert pl_nll(again.scores(vx), idx, mask, orders) < pl_nll(plain.scores(vx), idx, mask, orders)
+
+
+def test_地方は作り方の違うモデルを同じ数だけ足し_中央と1本だけの学習は変えない(data):
+    frame, feats = data
+    extra = lambda m: ["[extra_trees: 1]" in b.model_to_string() for b in m.boosters]
+    nar = train_race_model(frame, feats, "NAR", n_seeds=3, rounds=20)
+    assert extra(nar) == [False] * 3 + [True] * 3
+    assert nar.metrics["hyperparams"]["members"] == [{}] * 3 + [EXTRA_MEMBERS["NAR"]] * 3
+    assert len(nar.metrics["best_rounds"]) == len(nar.metrics["refit_rounds"]) == 6
+    # 元の3本はそのまま残る
+    jra = train_race_model(frame, feats, "JRA", n_seeds=3, rounds=20)
+    assert extra(jra) == [False] * 3
+    vx = feats.tail(80).reset_index(drop=True)
+    assert np.allclose(nar.member_scores(vx)[:, :3], jra.member_scores(vx))
+    # 1本だけで比べる自動研究と合成係数の推定には足さない
+    assert extra(train_race_model(frame, feats, "NAR", n_seeds=1, rounds=5)) == [False]
