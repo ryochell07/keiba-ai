@@ -31,7 +31,8 @@ def odds_quality(con: sqlite3.Connection, day: str, org: str, now: datetime | No
             combos = captured.setdefault(x["captured_at"], set())
             if x["odds"] is not None and math.isfinite(x["odds"]) and x["odds"] > 0:
                 combos.add(x["combo"])
-        usable = [stamp for stamp, horses in captured.items() if horses == required]
+        # 出走した馬が全部そろっていればよい。あとで取り消した馬のオッズが残っていても、取れた回として数える
+        usable = [stamp for stamp, horses in captured.items() if horses >= required]
         snaps += len(usable)
         latest = next(reversed(captured.values()), set()) if captured else set()
         missing.append(1 - len(latest & required) / len(required))

@@ -273,7 +273,7 @@ def main(argv=None) -> int:
                 row = con.execute("SELECT http_status,fetched_at FROM fetch_log WHERE source=? AND http_status IS NOT NULL ORDER BY id DESC LIMIT 1", (source,)).fetchone()
                 if row:
                     print("fetch_http", source, row[0], row[1])
-                waiting = cooldown_status(con, source)
+                waiting = cooldown_status(con, source, granted=sources["sources"][source].get("permission", {}).get("status") == "granted")
                 if waiting:
                     print("fetch_cooldown", source, *waiting)
             for r in con.execute("SELECT org,MAX(race_date) FROM race WHERE EXISTS (SELECT 1 FROM result x WHERE x.race_id=race.race_id AND x.finish_pos=1) GROUP BY org"):

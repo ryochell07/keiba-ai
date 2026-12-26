@@ -41,9 +41,10 @@ class FetchCooldown(FetchRefused):
     """前回の拒否による待機中 (HTTP 要求は送っていない)。"""
 
 
-def _retry_until(status: int, now: datetime, retry_after: str | None = None) -> datetime:
+def _retry_until(status: int, now: datetime, retry_after: str | None = None, granted: bool = False) -> datetime:
     # 長時間続く拒否に対する頻繁な再要求を防ぐ。Retry-After が長ければ必ず尊重。
-    until = now + timedelta(hours=1 if status == 429 else 24)
+    # 運営者の許諾がある取得元は、一時的な 403 で丸1日の予測を失わないように1時間にする (以前は待機なしで約30分ごとに再要求)
+    until = now + timedelta(hours=1 if status == 429 or granted else 24)
     if retry_after:
         try:
             if retry_after.strip().isdigit():
@@ -57,7 +58,7 @@ def _retry_until(status: int, now: datetime, retry_after: str | None = None) -> 
     return until
 
 
-def cooldown_status(con, source: str, now: datetime | None = None) -> tuple[int, str] | None:
+def cooldown_status(con, source: str, now: datetime | None = None, granted: bool = False) -> tuple[int, str] | None:
     """最新の実際の拒否を確認。旧 DB の取得履歴からも復旧できる。"""
     now = now or datetime.now(JST)
     row = con.execute("SELECT http_status, until_at FROM fetch_cooldown WHERE source=?", (source,)).fetchone()
@@ -70,7 +71,7 @@ def cooldown_status(con, source: str, now: datetime | None = None) -> tuple[int,
                          WHERE source=? AND http_status IS NOT NULL
                          ORDER BY id DESC LIMIT 1""", (source,)).fetchone()
     if row and row[0] in (401, 403, 429):
-        until = _retry_until(row[0], datetime.fromisoformat(row[1]))
+        until = _retry_until(row[0], datetime.fromisoformat(row[1]), granted=granted)
         if until > now:
             return int(row[0]), until.isoformat(timespec="seconds")
     return None
@@ -93,6 +94,7 @@ class PoliteClient:
         self.session.headers["User-Agent"] = config.USER_AGENT
         self.min_interval = float(conf.get("min_interval_sec", 3.0))
         self.max_requests, self.retries, self.sleep = max_requests, retries, sleep
+        self.granted = conf.get("permission", {}).get("status") == "granted"
         self.requests_made = 0
         self._last = 0.0
         self._robots: dict[str, RobotFileParser] = {}
@@ -102,13 +104,13 @@ class PoliteClient:
     def _check_cooldown(self) -> None:
         wait = self._cooldown
         if not self._cooldown_checked and self.con is not None:
-            self._cooldown = wait = cooldown_status(self.con, self.source)
+            self._cooldown = wait = cooldown_status(self.con, self.source, granted=self.granted)
             self._cooldown_checked = True
         if wait and datetime.fromisoformat(wait[1]) > datetime.now(JST):
             raise FetchCooldown(*wait)
 
     def _refused(self, r, url, ref, attempt):
-        until = _retry_until(r.status_code, datetime.now(JST), getattr(r, "headers", {}).get("Retry-After"))
+        until = _retry_until(r.status_code, datetime.now(JST), getattr(r, "headers", {}).get("Retry-After"), self.granted)
         self._cooldown = (r.status_code, until.isoformat(timespec="seconds"))
         self._cooldown_checked = True
         if self.con is not None:
@@ -144,11 +146,10 @@ class PoliteClient:
     def check_allowed(self, url: str) -> None:
         if not self.conf.get("enabled"):
             raise FetchBlocked(f"{self.source}: 無効化されています")
-        granted = self.conf.get("permission", {}).get("status") == "granted"
-        if not (self.conf.get("automated_fetch") or granted):
+        if not (self.conf.get("automated_fetch") or self.granted):
             raise FetchBlocked(f"{self.source}: 自動取得は無効です (config/sources.yaml)")
         self._check_cooldown()
-        if not granted and not self._robots_for(url).can_fetch(config.USER_AGENT, url):
+        if not self.granted and not self._robots_for(url).can_fetch(config.USER_AGENT, url):
             raise FetchBlocked(f"{self.source}: robots.txt で禁止: {url}")
 
     # --- 取得 ---------------------------------------------------------------------
