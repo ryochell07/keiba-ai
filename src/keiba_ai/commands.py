@@ -90,8 +90,13 @@ def cmd_daily(args, con, sources):
             steps.append(("odds", lambda: jra.capture_odds(con)))
         for name, fn in steps:
             try:
-                log.info("%s: %s", name, fn())
-                _record(con, "jra", True)
+                out = fn()
+                log.info("%s: %s", name, out)
+                if out.get("failed", 0):
+                    failures.append(f"jra {name}: {out['failed']} レース失敗")
+                    _record(con, "jra", False, f"{name}: 一部のレース取得失敗")
+                else:
+                    _record(con, "jra", True)
             except Exception as e:
                 con.rollback()
                 if is_fatal(e):
@@ -193,7 +198,10 @@ def cmd_race_loop(args, con, sources):
                     out = _jra(con, sources).capture_odds(con) if org == "JRA" else _nar(con, sources).capture_today(con)
                     log.info("odds %s: %s", org, out)
                     race_failures += out.get("failed", 0)
-                    _record(con, SOURCE[org], True)
+                    if out.get("failed", 0):
+                        _record(con, SOURCE[org], False, "一部のレース取得失敗")
+                    elif org != "JRA" or out.get("races", 0):
+                        _record(con, SOURCE[org], True)
                 except Exception as e:
                     con.rollback()
                     if is_fatal(e):

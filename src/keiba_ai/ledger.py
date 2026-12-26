@@ -63,6 +63,8 @@ def should_record(con: sqlite3.Connection, race_id: str, tp: str, model_id: str,
         return True
     if last["input_hash"] == ihash:
         return False
+    if odds_status is not None and last["odds_status"] == "complete" and odds_status != "complete":
+        return True  # 欠損・不整合を検知したら、古い市場融合表示をすぐに置き換える
     if tp != "day_before" and last["feature_hash"] != feature_hash:
         return True
     if odds_status is not None and ODDS_RANK.get(odds_status, 0) > ODDS_RANK.get(last["odds_status"] or "none", 0):

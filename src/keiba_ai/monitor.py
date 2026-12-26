@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+import math
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -19,17 +20,25 @@ def odds_quality(con: sqlite3.Connection, day: str, org: str, now: datetime | No
     races = [r for r in races if r["n"] > 0 and datetime.fromisoformat(f"{day}T{r['post_time']}:00+09:00") <= now]
     for r in races:
         post = datetime.fromisoformat(f"{day}T{r['post_time']}:00+09:00")
-        rows = con.execute("SELECT captured_at, SUM(odds>0) c FROM odds_snapshot WHERE race_id=? AND bet_type='win' AND is_final=0 AND captured_at<? GROUP BY 1 ORDER BY 1",
-                           (r["race_id"], post.isoformat())).fetchall()
-        best = max((x["c"] for x in rows), default=0)
-        usable = [x for x in rows if best and x["c"] == best]   # 全頭にオッズが付いた取得だけを数える
+        required = {str(x[0]) for x in con.execute("""SELECT e.umaban FROM entry e LEFT JOIN result x
+                     ON x.race_id=e.race_id AND x.umaban=e.umaban
+                     WHERE e.race_id=? AND COALESCE(x.status,'') NOT IN ('scratched','excluded')""",
+                     (r["race_id"],))}
+        captured: dict[str, set[str]] = {}
+        for x in con.execute("""SELECT captured_at,combo,odds FROM odds_snapshot WHERE race_id=? AND bet_type='win'
+                             AND is_final=0 AND captured_at<>'final' AND captured_at<? ORDER BY captured_at""",
+                             (r["race_id"], post.isoformat())):
+            combos = captured.setdefault(x["captured_at"], set())
+            if x["odds"] is not None and math.isfinite(x["odds"]) and x["odds"] > 0:
+                combos.add(x["combo"])
+        usable = [stamp for stamp, horses in captured.items() if horses == required]
         snaps += len(usable)
+        latest = next(reversed(captured.values()), set()) if captured else set()
+        missing.append(1 - len(latest & required) / len(required))
         if not usable:
-            missing.append(1.0)
             continue
         any_ += 1
-        times = [datetime.fromisoformat(x["captured_at"]) for x in usable]
-        missing.append(max(0.0, 1 - rows[-1]["c"] / r["n"]))
+        times = [datetime.fromisoformat(stamp) for stamp in usable]
         # その時点で使える最新の値が、許容の古さに収まっているか
         def fresh(minutes: int, max_age: int) -> tuple[bool, float | None]:
             limit = post - timedelta(minutes=minutes)

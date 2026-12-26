@@ -118,7 +118,14 @@ CREATE TABLE IF NOT EXISTS fetch_log (     -- データ取得履歴
   fetched_at TEXT NOT NULL, http_status INTEGER, bytes INTEGER,
   attempts INTEGER, ok INTEGER NOT NULL, error TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_fetch_source_id ON fetch_log(source, id);
 CREATE INDEX IF NOT EXISTS idx_fetch_ref ON fetch_log(source, ref, ok);
+CREATE TABLE IF NOT EXISTS jra_result_recovery (
+  id INTEGER PRIMARY KEY CHECK(id=1), since_date TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS fetch_cooldown (
+  source TEXT PRIMARY KEY, http_status INTEGER NOT NULL, until_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ingested_file ( -- CSV/ZIP の差分取り込み管理
   sha256 TEXT PRIMARY KEY, source TEXT NOT NULL, filename TEXT NOT NULL,
   imported_at TEXT NOT NULL, rows INTEGER, detail TEXT
