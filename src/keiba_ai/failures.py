@@ -8,7 +8,7 @@ import sqlite3
 import traceback
 
 from .db import now_jst
-from .http import FetchBlocked, FetchFailed, FetchStop
+from .http import FetchBlocked, FetchFailed, FetchRefused, FetchStop
 from .redact import mask_text
 
 log = logging.getLogger(__name__)
@@ -42,7 +42,11 @@ def clean_message(e: BaseException) -> str:
 
 def public_fields(org: str | None, stage: str, e: BaseException, race_id: str | None = None) -> dict:
     """公開ログに出してよい項目だけ。例外の文面は含めない。"""
-    return {"org": org or "-", "stage": stage, "kind": failure_kind(e, stage), "race_id": race_id if race_id and _PUBLIC_RACE_ID.fullmatch(race_id) else None, "type": type(e).__name__}
+    fields = {"org": org or "-", "stage": stage, "kind": failure_kind(e, stage), "race_id": race_id if race_id and _PUBLIC_RACE_ID.fullmatch(race_id) else None, "type": type(e).__name__}
+    if isinstance(e, FetchRefused):
+        fields["http_status"] = e.status
+        fields["retry_not_before"] = e.until
+    return fields
 
 
 def record_failure(con: sqlite3.Connection, org: str | None, stage: str, e: BaseException, race_id: str | None = None) -> dict:

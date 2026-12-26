@@ -18,7 +18,11 @@ ORDERED = {"exacta", "trifecta"}
 
 
 def decode(content: bytes) -> str:
-    return content.decode("cp932", errors="replace")
+    # 公式応答は通常 CP932。ブラウザで保存した HTML は UTF-8 になる場合がある。
+    try:
+        return content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return content.decode("cp932", errors="replace")
 
 
 def soup(content: bytes | str) -> BeautifulSoup:
@@ -270,6 +274,13 @@ def _odds_num(text: str | None) -> float | None:
     if not text or not re.fullmatch(r"[\d,]+(\.\d+)?", text.strip()):
         return None
     return float(text.replace(",", ""))
+
+
+def odds_race_id(content: bytes) -> str:
+    """オフラインのオッズ表はヘッダからレースを特定できる場合だけ受け入れる。"""
+    s = soup(content)
+    header = _parse_header(s.find(id="contentsBody") or s, None)
+    return RaceRec(**header).race_id
 
 
 def parse_odds(content: bytes) -> OddsPage:

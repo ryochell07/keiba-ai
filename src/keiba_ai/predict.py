@@ -12,7 +12,7 @@ import pandas as pd
 from . import config, ledger
 from .bundles import active_bundle, columns_hash, git_commit
 from .db import JST, now_jst
-from .ev import STATUS_NO_ODDS, expected, latest_odds, make_flags, verified_bet_types
+from .ev import STATUS_NO_ODDS, coherent_market, expected, latest_odds, make_flags, positive_odds, verified_bet_types
 from .failures import ModelIntegrityError, is_fatal, record_failure
 from .features import add_market, build_features, load_frame, serving_frame
 from .gbm import RaceModel
@@ -94,14 +94,14 @@ def predict_races(con: sqlite3.Connection, org: str, from_date: str | None = Non
             tp, mins = ledger.time_point(now_dt, post, race_date)
             odds = latest_odds(con, rid, predicted_at, include_final=False)
             win_rec = [odds.get(("win", str(u))) for u in um]
-            win_odds = [r["odds"] if r and r["odds"] else None for r in win_rec]   # 0 は発売前か票なし。値として使わない
+            win_odds = [r["odds"] if positive_odds(r) else None for r in win_rec]   # 0 は発売前か票なし。値として使わない
             place_rec = [odds.get(("place", str(u))) for u in um]
-            times = {r["captured_at"] for r in win_rec if r and r["odds"]}
-            complete = all(win_odds)
+            times = {r["captured_at"] for r in win_rec if positive_odds(r)}
+            complete = coherent_market(odds, um)
             status = "complete" if complete else ("partial" if times else "none")
             fh, payload = ledger.encode_inputs(X_all.iloc[pos], um)
             odds_sig = [[r["odds"] if r else None, r["captured_at"] if r else None] for r in win_rec]
-            ih = ledger.input_hash(mid, bundle["bundle_id"], fh, odds_sig)
+            ih = ledger.input_hash(mid, bundle["bundle_id"], fh, odds_sig + [{"market_complete": complete}])
             if not ledger.should_record(con, rid, tp, mid, ih, fh, predicted_at, now_dt, status):
                 stats["skipped_unchanged"] += 1
                 continue
@@ -151,7 +151,7 @@ def predict_races(con: sqlite3.Connection, org: str, from_date: str | None = Non
                 for combo, prob in full.items():
                     std = float(np.std([pm[bet_type].get(combo, 0.0) for pm in per_member])) if len(per_member) > 1 else None
                     o = odds.get((bet_type, combo))
-                    if o and not (o["odds"] or 0) > 0:
+                    if o and not positive_odds(o):
                         o = None    # 0 は発売前か票なし。期待値は出さず「オッズ未取得」と表示する
                     ev, ev_max = expected(prob, o["odds"] if o else None, o["odds_max"] if o else None)
                     flags, conf = make_flags(prob, std, avg_runs, o, ev, verified.get(bet_type), now_dt, past_roi.get(bet_type))

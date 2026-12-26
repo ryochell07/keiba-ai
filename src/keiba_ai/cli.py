@@ -10,7 +10,7 @@ import warnings
 from . import config
 from .db import connect, now_jst
 from .failures import EXIT_FATAL, clean_message, is_fatal, record_failure
-from .http import FetchBlocked, FetchFailed, FetchLimit, FetchStop, PoliteClient
+from .http import FetchBlocked, FetchFailed, FetchLimit, FetchStop, FetchRefused, cooldown_status, PoliteClient
 
 
 def _sync_sources(con, sources: dict) -> None:
@@ -171,6 +171,9 @@ def main(argv=None) -> int:
     sub.add_parser("jra-results", help="当日の確定したレースの結果を取得 (未取得のレースがなければ要求しない)")
     sub.add_parser("jra-cards", help="公開中の出馬表を取得")
     sub.add_parser("jra-odds", help="発売中のオッズを取得時刻付きで保存")
+    p = sub.add_parser("jra-import-html", help="利用許諾のある保存済み出馬表・確定結果をオフライン取り込み")
+    p.add_argument("--kind", choices=["card", "result", "final-odds"], required=True)
+    p.add_argument("paths", nargs="+", help="ローカル HTML ファイル")
     p = sub.add_parser("nar-import", help="手動DLした公式ZIPを取り込む")
     p.add_argument("paths", nargs="*", help="ZIPファイル。省略時は data/inbox/nar/")
     p = sub.add_parser("nar-backfill", help="公式の月次ZIPを自動取得 (許諾がなければ拒否される)")
@@ -215,24 +218,30 @@ def main(argv=None) -> int:
         _sync_sources(con, sources)
         if args.cmd == "init-db":
             print("OK", config.DB_PATH)
-        elif args.cmd == "jra-backfill":
+        elif args.cmd in ("jra-backfill", "jra-update", "jra-results", "jra-cards", "jra-odds"):
             from .providers.jra import month_range
-            print(_jra(con, sources).backfill(con, month_range(args.start, args.end), args.all_odds_since))
-            _record(con, "jra", True)
-        elif args.cmd == "jra-update":
-            print(_jra(con, sources).update_results(con, args.days, args.all_odds_days))
-            _record(con, "jra", True)
-        elif args.cmd == "jra-results":
-            out = _jra(con, sources).update_today_results(con)
+            jra = _jra(con, sources)
+            if args.cmd == "jra-backfill":
+                out = jra.backfill(con, month_range(args.start, args.end), args.all_odds_since)
+            elif args.cmd == "jra-update":
+                out = jra.update_results(con, args.days, args.all_odds_days)
+            elif args.cmd == "jra-results":
+                out = jra.update_today_results(con)
+            elif args.cmd == "jra-cards":
+                out = jra.fetch_racecards(con)
+            else:
+                out = jra.capture_odds(con)
             print(out)
-            if out["pending"]:
+            if out.get("failed", 0):
+                _record(con, "jra", False, "一部のレース取得失敗")
+                return 2
+            if args.cmd not in ("jra-results", "jra-odds") or out.get("races", 0):
                 _record(con, "jra", True)
-        elif args.cmd == "jra-cards":
-            print(_jra(con, sources).fetch_racecards(con))
-            _record(con, "jra", True)
-        elif args.cmd == "jra-odds":
-            print(_jra(con, sources).capture_odds(con))
-            _record(con, "jra", True)
+        elif args.cmd == "jra-import-html":
+            from pathlib import Path
+            from .providers.jra_import import import_html
+            for path in args.paths:
+                print(import_html(con, Path(path), args.kind))
         elif args.cmd == "nar-import":
             from pathlib import Path
             from .providers.nar_csv import NarCsvProvider, import_zip
@@ -260,6 +269,15 @@ def main(argv=None) -> int:
             # 公開ログに出るので、失敗の内容は表示せず有無だけを出す
             for r in con.execute("SELECT source,enabled,automated_fetch,license_status,last_success_at,last_error IS NOT NULL FROM source_status"):
                 print(tuple(r))
+            for source in sources["sources"]:
+                row = con.execute("SELECT http_status,fetched_at FROM fetch_log WHERE source=? AND http_status IS NOT NULL ORDER BY id DESC LIMIT 1", (source,)).fetchone()
+                if row:
+                    print("fetch_http", source, row[0], row[1])
+                waiting = cooldown_status(con, source)
+                if waiting:
+                    print("fetch_cooldown", source, *waiting)
+            for r in con.execute("SELECT org,MAX(race_date) FROM race WHERE EXISTS (SELECT 1 FROM result x WHERE x.race_id=race.race_id AND x.finish_pos=1) GROUP BY org"):
+                print("latest_result_date", *r)
         else:
             return args.func(args, con, sources) or 0
     except FetchBlocked as e:
@@ -270,7 +288,8 @@ def main(argv=None) -> int:
         print("1回の実行の要求数上限に達しました。次回の実行で続きから取得します")
         return 0
     except (FetchStop, FetchFailed) as e:
-        print(f"取得エラー: {type(e).__name__}", file=sys.stderr)
+        detail = f" HTTP {e.status}; retry_not_before={e.until}" if isinstance(e, FetchRefused) else ""
+        print(f"取得エラー: {type(e).__name__}{detail}", file=sys.stderr)
         _record(con, "jra" if args.cmd.startswith("jra") else "nar_csv", False, clean_message(e))
         return 2
     except Exception as e:

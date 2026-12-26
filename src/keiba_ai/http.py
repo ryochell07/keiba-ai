@@ -7,13 +7,15 @@ import logging
 import sqlite3
 import time
 from pathlib import Path
+from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
 import requests
 
 from . import config
-from .db import now_jst
+from .db import JST, now_jst
 from .redact import mask_text, mask_url
 
 log = logging.getLogger(__name__)
@@ -25,6 +27,53 @@ class FetchBlocked(RuntimeError):
 
 class FetchStop(RuntimeError):
     """403/429 等、サイト側が拒否している、または要求数上限に達したので実行全体を止める。"""
+
+
+class FetchRefused(FetchStop):
+    """HTTP 拒否。公開ログには固定の HTTP ステータスと待機期限だけを出せる。"""
+
+    def __init__(self, status: int, until: str):
+        self.status, self.until = status, until
+        super().__init__(f"HTTP {status}; 再確認は {until} 以降")
+
+
+class FetchCooldown(FetchRefused):
+    """前回の拒否による待機中 (HTTP 要求は送っていない)。"""
+
+
+def _retry_until(status: int, now: datetime, retry_after: str | None = None) -> datetime:
+    # 長時間続く拒否に対する頻繁な再要求を防ぐ。Retry-After が長ければ必ず尊重。
+    until = now + timedelta(hours=1 if status == 429 else 24)
+    if retry_after:
+        try:
+            if retry_after.strip().isdigit():
+                parsed = now + timedelta(seconds=int(retry_after))
+            else:
+                parsed = parsedate_to_datetime(retry_after)
+            if parsed.tzinfo is not None:
+                until = max(until, parsed.astimezone(JST))
+        except (ValueError, TypeError, OverflowError):
+            pass
+    return until
+
+
+def cooldown_status(con, source: str, now: datetime | None = None) -> tuple[int, str] | None:
+    """最新の実際の拒否を確認。旧 DB の取得履歴からも復旧できる。"""
+    now = now or datetime.now(JST)
+    row = con.execute("SELECT http_status, until_at FROM fetch_cooldown WHERE source=?", (source,)).fetchone()
+    if row:
+        if datetime.fromisoformat(row[1]) > now:
+            return int(row[0]), row[1]
+        return None
+    # 既存版の FetchStop にも実際の HTTP 状態は fetch_log に記録されている。
+    row = con.execute("""SELECT http_status, fetched_at FROM fetch_log
+                         WHERE source=? AND http_status IS NOT NULL
+                         ORDER BY id DESC LIMIT 1""", (source,)).fetchone()
+    if row and row[0] in (401, 403, 429):
+        until = _retry_until(row[0], datetime.fromisoformat(row[1]))
+        if until > now:
+            return int(row[0]), until.isoformat(timespec="seconds")
+    return None
 
 
 class FetchLimit(FetchStop):
@@ -47,6 +96,27 @@ class PoliteClient:
         self.requests_made = 0
         self._last = 0.0
         self._robots: dict[str, RobotFileParser] = {}
+        self._cooldown: tuple[int, str] | None = None
+        self._cooldown_checked = False
+
+    def _check_cooldown(self) -> None:
+        wait = self._cooldown
+        if not self._cooldown_checked and self.con is not None:
+            self._cooldown = wait = cooldown_status(self.con, self.source)
+            self._cooldown_checked = True
+        if wait and datetime.fromisoformat(wait[1]) > datetime.now(JST):
+            raise FetchCooldown(*wait)
+
+    def _refused(self, r, url, ref, attempt):
+        until = _retry_until(r.status_code, datetime.now(JST), getattr(r, "headers", {}).get("Retry-After"))
+        self._cooldown = (r.status_code, until.isoformat(timespec="seconds"))
+        self._cooldown_checked = True
+        if self.con is not None:
+            self.con.execute("INSERT OR REPLACE INTO fetch_cooldown(source,http_status,until_at) VALUES (?,?,?)",
+                             (self.source, *self._cooldown))
+        self._log(url, ref, r.status_code, 0, attempt, False, "拒否されたため停止")
+        log.warning("HTTP refused: source=%s status=%d retry_not_before=%s", self.source, *self._cooldown)
+        raise FetchRefused(*self._cooldown)
 
     # --- 許可判定 -----------------------------------------------------------------
     def _robots_for(self, url: str) -> RobotFileParser:
@@ -55,9 +125,15 @@ class PoliteClient:
         if base not in self._robots:
             rp = RobotFileParser()
             self._throttle()
-            r = self.session.get(base + "/robots.txt", timeout=30)
-            if r.status_code >= 500:
-                raise FetchFailed(f"robots.txt {r.status_code}")  # 不明なら取得しない
+            try:
+                r = self.session.get(base + "/robots.txt", timeout=30, allow_redirects=False)
+            except requests.RequestException:
+                raise FetchFailed("robots.txt の取得に失敗") from None
+            if r.status_code in (401, 403, 429):
+                self._refused(r, base + "/robots.txt", None, 1)
+            if r.status_code not in (200, 404, 410):
+                self._log(base + "/robots.txt", None, r.status_code, 0, 1, False, "robots.txt を確認できない")
+                raise FetchFailed(f"robots.txt HTTP {r.status_code}")  # 不明なら取得しない
             rp.parse(r.text.splitlines() if r.status_code == 200 else [])
             delay = rp.crawl_delay(config.USER_AGENT)
             if delay:
@@ -71,6 +147,7 @@ class PoliteClient:
         granted = self.conf.get("permission", {}).get("status") == "granted"
         if not (self.conf.get("automated_fetch") or granted):
             raise FetchBlocked(f"{self.source}: 自動取得は無効です (config/sources.yaml)")
+        self._check_cooldown()
         if not granted and not self._robots_for(url).can_fetch(config.USER_AGENT, url):
             raise FetchBlocked(f"{self.source}: robots.txt で禁止: {url}")
 
@@ -106,8 +183,7 @@ class PoliteClient:
                     self._log(url, ref, status, len(r.content), attempt, True)
                     return r.content
                 if status in (401, 403, 429):
-                    self._log(url, ref, status, 0, attempt, False, "拒否されたため停止")
-                    raise FetchStop(f"{url} が HTTP {status} を返したので停止します")
+                    self._refused(r, url, ref, attempt)
                 last_err = f"HTTP {status}"
                 if status < 500:
                     break  # 3xx/4xx は再試行しても変わらない

@@ -47,7 +47,10 @@ class JraProvider(Provider):
     def _load_top(self) -> dict[str, str]:
         top = self._post("accessS.html", PAST_TOP)
         self.recent_days = P.links(top, "pw01srl10")
-        return P.parse_month_table(top)
+        table = P.parse_month_table(top)
+        if not table:
+            raise FetchFailed("過去検索の年月テーブルが見つからない (応答/構造変更)")
+        return table
 
     def _post(self, page: str, cname: str) -> bytes:
         return self.client.fetch(f"{BASE}/{page}", data={"cname": cname}, ref=cname)
@@ -56,24 +59,32 @@ class JraProvider(Provider):
         cached = load_raw("jra", cname) if use_cache else None
         if cached:
             return cached
-        content = self.client.fetch(f"{BASE}/accessS.html?CNAME={cname}", ref=cname)
-        save_raw("jra", cname, content)
-        return content
+        return self.client.fetch(f"{BASE}/accessS.html?CNAME={cname}", ref=cname)
 
     # --- 過去データ ----------------------------------------------------------------
-    def month_race_cnames(self, table: dict[str, str], ym: tuple[int, int]) -> list[str]:
+    def month_race_cnames(self, table: dict[str, str], ym: tuple[int, int],
+                          since: str | None = None, until: str | None = None) -> list[str]:
         y, m = ym
         check = table.get(f"{y % 100:02d}{m:02d}")
-        if not check:
+        # 当月分は月別ページに載らないことがあるので、検索トップの最新リンクも併用する
+        days = {c for c in self.recent_days if (race_date_from_srl(c) or "").startswith(f"{y}-{m:02d}")}
+        if check:
+            month_page = self._post("accessS.html", f"pw01skl10{y}{m:02d}/{check}")
+            days.update(P.links(month_page, "pw01srl10"))
+            if not days and (y, m) < (datetime.now(JST).year, datetime.now(JST).month):
+                raise FetchFailed("過去月の開催リンクが見つからない (応答/構造変更)")
+        elif not days:
             log.warning("%d-%02d は検索対象外です", y, m)
             return []
-        month_page = self._post("accessS.html", f"pw01skl10{y}{m:02d}/{check}")
-        # 当月分は月別ページに載らないことがあるので、検索トップの最新リンクも併用する
-        days = set(P.links(month_page, "pw01srl10"))
-        days.update(c for c in self.recent_days if (race_date_from_srl(c) or "").startswith(f"{y}-{m:02d}"))
         cnames: list[str] = []
         for day in sorted(days):
-            cnames.extend(P.links(self._post("accessS.html", day), "pw01sde10"))
+            d = race_date_from_srl(day)
+            if not d or not d.startswith(f"{y}-{m:02d}") or (since and d < since) or (until and d > until):
+                continue
+            links = P.links(self._post("accessS.html", day), "pw01sde10")
+            if not links:
+                raise FetchFailed("開催日の結果リンクが見つからない (応答/構造変更)")
+            cnames.extend(links)
         return sorted(set(cnames))
 
     def backfill(self, con, months: list[tuple[int, int]], all_odds_since: str | None = None, stop_on_empty=False) -> dict:
@@ -109,11 +120,28 @@ class JraProvider(Provider):
             return
         try:
             # 当日は保存済みのページを使わず、単勝の払戻が出ていなければ取り込まずに次の実行で取り直す
-            content = self._get_result(cname, use_cache=not same_day)
-            race = P.parse_result(content, cname)
-            if same_day and not any(p.bet_type == "win" for p in race.payouts):
-                raise ValueError("払戻が未確定")
+            def parse_settled(content):
+                race = P.parse_result(content, cname)
+                if race.race_id != rid:
+                    raise ValueError("レース ID と結果のヘッダが不一致")
+                if not any(e.finish_pos == 1 for e in race.entries) or not any(p.bet_type == "win" for p in race.payouts):
+                    raise ValueError("着順または払戻が未確定")
+                return race
+
+            cached = load_raw("jra", cname) if not same_day else None
+            if cached:
+                try:
+                    race = parse_settled(cached)
+                    content = cached
+                except ValueError:
+                    content = self._get_result(cname, use_cache=False)
+                    race = parse_settled(content)
+            else:
+                content = self._get_result(cname, use_cache=False)
+                race = parse_settled(content)
+            save_raw("jra", cname, content)  # 未確定/不正ページはキャッシュしない
             stats["warnings"] += len(save_race(con, race))
+            con.commit()  # 確定結果はオッズ取得が拒否されても保持
             links = P.links(content, "pw151ou")
             own = [c for c in links if race_id_from_cname(c) == race.race_id]
             if own:
@@ -129,31 +157,46 @@ class JraProvider(Provider):
             con.commit()
 
     def _capture_all(self, con, race_id: str, win_cname: str, exotics: bool, stats: dict, final_only=False) -> None:
+        post = con.execute("SELECT race_date,post_time FROM race WHERE race_id=?", (race_id,)).fetchone()
+
+        def store(page):
+            if not page.odds:
+                raise ValueError("オッズ表が空 (未発売または構造変更)")
+            captured = "final" if page.is_final else now_jst()
+            if not page.is_final:
+                # 要求開始時ではなく応答受信時刻で判定。発走後の値を発走前に見せない。
+                if final_only or not post or not post[1] or captured >= f"{post[0]}T{post[1]}:00+09:00":
+                    return
+            stats["odds"] += save_odds(con, race_id, page.odds, captured, page.is_final, "jra")
+            con.commit()
+
         page = P.parse_odds(self._post("accessO.html", win_cname))
-        captured = "final" if page.is_final else now_jst()
-        if final_only and not page.is_final:
-            return
-        stats["odds"] += save_odds(con, race_id, page.odds, captured, page.is_final, "jra")
-        if exotics:
+        store(page)
+        if exotics and (not final_only or page.is_final):
             for name, c in page.tabs.items():
-                if name != "win_place":
-                    sub = P.parse_odds(self._post("accessO.html", c))
-                    stats["odds"] += save_odds(con, race_id, sub.odds, captured, page.is_final, "jra")
+                if name != "win_place" and race_id_from_cname(c) == race_id:
+                    store(P.parse_odds(self._post("accessO.html", c)))
 
     # --- 最新データ ----------------------------------------------------------------
     def update_results(self, con, days: int = 10, all_odds_days: int = 0) -> dict:
         """直近の確定結果を取り込む。"""
         today = datetime.now(JST).date()
-        months = sorted({(d.year, d.month) for d in (today, today - timedelta(days=days))}, reverse=True)
-        since = (today - timedelta(days=days)).isoformat()
+        since = recovery_since(con, today, days)
+        # 中断後、今日の結果だけが先に埋まっても欠損開始日は忘れない。
+        con.execute("INSERT OR REPLACE INTO jra_result_recovery(id,since_date) VALUES (1,?)", (since,))
+        con.commit()
+        months = month_range(since[:7], today.strftime("%Y-%m"))
         odds_since = (today - timedelta(days=all_odds_days)).isoformat() if all_odds_days else None
         table = self._load_top()
         stats = {"races": 0, "skipped": 0, "failed": 0, "odds": 0, "warnings": 0}
         for ym in months:
-            for cname in self.month_race_cnames(table, ym):
+            for cname in self.month_race_cnames(table, ym, since=since, until=today.isoformat()):
                 d = race_date_from_cname(cname)
-                if d and d >= since:
+                if d and since <= d <= today.isoformat():
                     self._ingest_past_race(con, cname, odds_since, stats)
+        if not stats["failed"]:
+            con.execute("DELETE FROM jra_result_recovery WHERE id=1")
+            con.commit()
         return stats
 
     def update_today_results(self, con, settle_min: int = 10, now: datetime | None = None) -> dict:
@@ -192,6 +235,10 @@ class JraProvider(Provider):
         for cname in sorted(c for c in cards if (race_date_from_cname(c) or "") >= today):
             try:
                 race = P.parse_racecard(self.client.fetch(f"{BASE}/accessD.html?CNAME={cname}", ref=cname), cname)
+                if race_id_from_cname(cname) != race.race_id:
+                    raise ValueError("レース ID と出馬表ヘッダが不一致")
+                if con.execute("SELECT 1 FROM result WHERE race_id=? AND finish_pos=1", (race.race_id,)).fetchone():
+                    continue  # 結果確定済みの行を出馬表で上書きしない
                 save_race(con, race)
                 con.commit()
                 stats["races"] += 1
@@ -248,6 +295,30 @@ class JraProvider(Provider):
 
     def run(self, con, **kw) -> dict:
         return self.update_results(con, **kw)
+
+
+def recovery_since(con, today: date, days: int = 10, max_auto_days: int = 90) -> str:
+    """結果（出馬表ではない）の最終日が古い場合は自動的に遡る。長期欠損は backfill で対応。"""
+    if days < 0:
+        raise ValueError("days は 0 以上")
+    since = today - timedelta(days=days)
+    floor = min(since, today - timedelta(days=max_auto_days))
+    latest = con.execute("""SELECT MAX(race_date) FROM race r WHERE org='JRA' AND race_date<=?
+                         AND EXISTS (SELECT 1 FROM result x WHERE x.race_id=r.race_id AND x.finish_pos=1)""",
+                         (today.isoformat(),)).fetchone()[0]
+    if latest:
+        since = min(since, max(floor, date.fromisoformat(latest) - timedelta(days=1)))
+    # 一部の結果だけを回収して最終日が進んでも、出馬表がある未確定の過去レースは再確認。
+    earliest = con.execute("""SELECT MIN(race_date) FROM race r WHERE org='JRA' AND race_date BETWEEN ? AND ?
+                           AND NOT EXISTS (SELECT 1 FROM result x WHERE x.race_id=r.race_id AND x.finish_pos=1)""",
+                           (floor.isoformat(), (today - timedelta(days=1)).isoformat())).fetchone()[0]
+    if earliest:
+        since = min(since, date.fromisoformat(earliest))
+    checkpoint = con.execute("SELECT since_date FROM jra_result_recovery WHERE id=1").fetchone()
+    if checkpoint:
+        # 既に開始した回収は自動上限を越えても忘れない。要求数上限は従来どおり。
+        since = min(since, date.fromisoformat(checkpoint[0]))
+    return since.isoformat()
 
 
 def month_range(start: str, end: str) -> list[tuple[int, int]]:
