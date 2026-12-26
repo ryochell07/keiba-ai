@@ -43,6 +43,7 @@ class JraProvider(Provider):
     def __init__(self, client: PoliteClient):
         self.client = client
         self.recent_days: list[str] = []
+        self.failed_races: list[str] = []   # この実行で取り込めなかったレース
 
     def _load_top(self) -> dict[str, str]:
         top = self._post("accessS.html", PAST_TOP)
@@ -77,14 +78,22 @@ class JraProvider(Provider):
             log.warning("%d-%02d は検索対象外です", y, m)
             return []
         cnames: list[str] = []
+        today = datetime.now(JST).date().isoformat()
+        past, empty = 0, 0
         for day in sorted(days):
             d = race_date_from_srl(day)
             if not d or not d.startswith(f"{y}-{m:02d}") or (since and d < since) or (until and d > until):
                 continue
             links = P.links(self._post("accessS.html", day), "pw01sde10")
-            if not links:
-                raise FetchFailed("開催日の結果リンクが見つからない (応答/構造変更)")
+            if d < today:
+                past += 1
+                empty += not links
             cnames.extend(links)
+        # 当日の朝や、全レースが中止になった日はリンクがない。1日ごとには止めず、過去の日が全滅したときだけ構造変更とみなす
+        if empty:
+            log.warning("%d-%02d: 結果リンクのない開催日 %d/%d", y, m, empty, past)
+        if past and empty == past and (past > 1 or not cnames):
+            raise FetchFailed("開催日の結果リンクが見つからない (応答/構造変更)")
         return sorted(set(cnames))
 
     def backfill(self, con, months: list[tuple[int, int]], all_odds_since: str | None = None, stop_on_empty=False) -> dict:
@@ -151,9 +160,11 @@ class JraProvider(Provider):
         except (FetchFailed, ValueError, IntegrityError) as e:
             con.rollback()
             stats["failed"] += 1
+            self.failed_races.append(rid)
             log.warning("失敗 %s", public_fields("JRA", "past_race", e, rid))
+            # 'parse' はページを読めたが結果がなかった記録。中止のレースを見分けるのに使うので、通信の失敗とは分ける
             con.execute("INSERT INTO fetch_log(source,url,ref,fetched_at,http_status,bytes,attempts,ok,error)"
-                        " VALUES ('jra','parse',?,?,NULL,0,1,0,?)", (cname, now_jst(), clean_message(e)))
+                        " VALUES ('jra',?,?,?,NULL,0,1,0,?)", ("fetch" if isinstance(e, FetchFailed) else "parse", cname, now_jst(), clean_message(e)))
             con.commit()
 
     def _capture_all(self, con, race_id: str, win_cname: str, exotics: bool, stats: dict, final_only=False) -> None:
@@ -189,11 +200,16 @@ class JraProvider(Provider):
         odds_since = (today - timedelta(days=all_odds_days)).isoformat() if all_odds_days else None
         table = self._load_top()
         stats = {"races": 0, "skipped": 0, "failed": 0, "odds": 0, "warnings": 0}
+        self.failed_races = []
         for ym in months:
             for cname in self.month_race_cnames(table, ym, since=since, until=today.isoformat()):
                 d = race_date_from_cname(cname)
                 if d and since <= d <= today.isoformat():
                     self._ingest_past_race(con, cname, odds_since, stats)
+        # 中止のレースは何日待っても結果が出ない。失敗として数え続けると、回収の範囲が日ごとに広がり要求も増え続ける
+        void = without_result(con)
+        stats["no_result"] = sum(r in void for r in self.failed_races)
+        stats["failed"] -= stats["no_result"]
         if not stats["failed"]:
             con.execute("DELETE FROM jra_result_recovery WHERE id=1")
             con.commit()
@@ -297,6 +313,16 @@ class JraProvider(Provider):
         return self.update_results(con, **kw)
 
 
+def without_result(con, min_days: int = 3) -> set[str]:
+    """開催日の翌日以降に、別々の日に min_days 回以上ページを読めたのに結果がなかったレース (中止など)。"""
+    seen: dict[str, set[str]] = {}
+    for ref, day in con.execute("SELECT DISTINCT ref, substr(fetched_at,1,10) FROM fetch_log WHERE source='jra' AND url='parse' AND ok=0 AND ref IS NOT NULL"):
+        rid, d = race_id_from_cname(ref), race_date_from_cname(ref)
+        if rid and d and day > d:
+            seen.setdefault(rid, set()).add(day)
+    return {rid for rid, days in seen.items() if len(days) >= min_days}
+
+
 def recovery_since(con, today: date, days: int = 10, max_auto_days: int = 90) -> str:
     """結果（出馬表ではない）の最終日が古い場合は自動的に遡る。長期欠損は backfill で対応。"""
     if days < 0:
@@ -309,9 +335,11 @@ def recovery_since(con, today: date, days: int = 10, max_auto_days: int = 90) ->
     if latest:
         since = min(since, max(floor, date.fromisoformat(latest) - timedelta(days=1)))
     # 一部の結果だけを回収して最終日が進んでも、出馬表がある未確定の過去レースは再確認。
-    earliest = con.execute("""SELECT MIN(race_date) FROM race r WHERE org='JRA' AND race_date BETWEEN ? AND ?
-                           AND NOT EXISTS (SELECT 1 FROM result x WHERE x.race_id=r.race_id AND x.finish_pos=1)""",
-                           (floor.isoformat(), (today - timedelta(days=1)).isoformat())).fetchone()[0]
+    unsettled = con.execute("""SELECT race_id,race_date FROM race r WHERE org='JRA' AND race_date BETWEEN ? AND ?
+                            AND NOT EXISTS (SELECT 1 FROM result x WHERE x.race_id=r.race_id AND x.finish_pos=1) ORDER BY race_date""",
+                            (floor.isoformat(), (today - timedelta(days=1)).isoformat())).fetchall()
+    void = without_result(con) if unsettled else set()
+    earliest = next((d for rid, d in unsettled if rid not in void), None)
     if earliest:
         since = min(since, date.fromisoformat(earliest))
     checkpoint = con.execute("SELECT since_date FROM jra_result_recovery WHERE id=1").fetchone()

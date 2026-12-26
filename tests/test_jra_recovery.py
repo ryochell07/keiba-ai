@@ -9,7 +9,8 @@ from keiba_ai.http import FetchCooldown, FetchRefused, PoliteClient, cooldown_st
 from keiba_ai.ingest import save_odds, save_race
 from keiba_ai.monitor import odds_quality
 from keiba_ai.providers.base import OddsRec
-from keiba_ai.providers.jra import JraProvider, recovery_since
+from keiba_ai.http import FetchFailed
+from keiba_ai.providers.jra import JraProvider, recovery_since, without_result
 from keiba_ai.providers.jra_import import import_html
 from conftest import make_race
 from test_http import CONF, Session, Resp
@@ -154,3 +155,100 @@ def test_offline_final_odds_never_treats_saved_live_page_as_prestart(con, tmp_pa
     path.write_bytes(odds.replace("race_header\">", "race_header\">最終オッズ").encode("utf-8"))
     assert import_html(con, path, "final-odds")["odds"] == 1
     assert con.execute("SELECT is_final,captured_at FROM odds_snapshot").fetchone()[:] == (1, "final")
+
+
+def test_許諾のある取得元の一時的な403は1時間で再開する(con):
+    granted = {**CONF, "permission": {"status": "granted"}}
+    with pytest.raises(FetchRefused) as e:
+        PoliteClient("nar_csv", granted, con, Refusal(403), sleep=lambda _: None).fetch(URL)
+    wait = datetime.fromisoformat(e.value.until) - datetime.now(JST)
+    assert timedelta(minutes=58) < wait < timedelta(minutes=62)
+    with pytest.raises(FetchRefused) as e:
+        PoliteClient("jra", CONF, con, Refusal(403), sleep=lambda _: None).fetch(URL)
+    assert datetime.fromisoformat(e.value.until) - datetime.now(JST) > timedelta(hours=23)
+
+
+def _cname(day, no=1):
+    return f"pw01sde1006{day[:4]}0501{no:02d}{day.replace('-', '')}Z/00"
+
+
+def _srl(day):
+    return f"pw01srl1006{day[:4]}0501{day.replace('-', '')}/00"
+
+
+@pytest.fixture
+def calendar(monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 26, 7, tzinfo=JST)
+    monkeypatch.setattr("keiba_ai.providers.jra.datetime", Clock)
+
+    def build(links):
+        p = JraProvider(None)
+        p.recent_days = [_srl(d) for d in links]
+        monkeypatch.setattr(p, "_post", lambda page, c: next((d for d in links if _srl(d) == c), "month"))
+        monkeypatch.setattr("keiba_ai.providers.jra.P.links", lambda page, prefix: links.get(page, []) if prefix == "pw01sde10" else [])
+        return p
+    return build
+
+
+def test_結果がまだない当日と全レース中止の日があっても他の日は取り込む(calendar):
+    p = calendar({"2026-12-19": [_cname("2026-12-19")], "2026-12-20": [], "2026-12-26": []})
+    assert p.month_race_cnames({}, (2026, 12)) == [_cname("2026-12-19")]
+
+
+def test_過去の開催日がすべて空なら構造変更として止める(calendar):
+    p = calendar({"2026-12-19": [], "2026-12-20": [], "2026-12-26": [_cname("2026-12-26")]})
+    with pytest.raises(FetchFailed):
+        p.month_race_cnames({}, (2026, 12))
+
+
+def _parse_failures(con, day, dates, url="parse"):
+    for d in dates:
+        con.execute("INSERT INTO fetch_log(source,url,ref,fetched_at,attempts,ok) VALUES ('jra',?,?,?,1,0)", (url, _cname(day), f"{d}T07:10:00+09:00"))
+
+
+def test_中止のレースで回収の範囲が広がり続けない(con, calendar, monkeypatch):
+    void = make_race("2026-11-15", course="06", finished=False)
+    save_race(con, void)
+    save_race(con, make_race("2026-12-20", course="06"))
+    today = date(2026, 12, 26)
+    # 当日の失敗と通信の失敗は、中止の判断に数えない
+    _parse_failures(con, "2026-11-15", ["2026-11-15"] * 3 + ["2026-11-16", "2026-11-17"])
+    _parse_failures(con, "2026-11-15", ["2026-11-18", "2026-11-19"], url="fetch")
+    assert without_result(con) == set()
+    assert recovery_since(con, today) == "2026-11-15"
+    _parse_failures(con, "2026-11-15", ["2026-11-20"])
+    assert without_result(con) == {void.race_id}
+    assert recovery_since(con, today) == "2026-12-16"
+
+    # 残った失敗が中止のレースだけなら、回収は終わったとみなす
+    p = calendar({})
+    monkeypatch.setattr(p, "_load_top", lambda: {})
+    monkeypatch.setattr(p, "month_race_cnames", lambda t, ym, **kw: [_cname("2026-12-20")] if ym == (2026, 12) else [])
+
+    def fail(rid):
+        def ingest(con, cname, since, stats, same_day=False):
+            stats["failed"] += 1
+            p.failed_races.append(rid)
+        return ingest
+    monkeypatch.setattr(p, "_ingest_past_race", fail(void.race_id))
+    out = p.update_results(con)
+    assert (out["failed"], out["no_result"]) == (0, 1)
+    assert con.execute("SELECT COUNT(*) FROM jra_result_recovery").fetchone()[0] == 0
+    monkeypatch.setattr(p, "_ingest_past_race", fail("J202612200601"))
+    assert p.update_results(con)["failed"] == 1
+    assert con.execute("SELECT COUNT(*) FROM jra_result_recovery").fetchone()[0] == 1
+
+
+def test_あとで取り消した馬がいても取れた回として数える(con):
+    r = make_race("2030-01-01", n=4)
+    r.entries[3].status, r.entries[3].finish_pos = "scratched", None
+    if not any(e.finish_pos == 1 for e in r.entries):
+        r.entries[0].finish_pos = 1
+    save_race(con, r)
+    save_odds(con, r.race_id, [OddsRec("win", str(u), 2.0 + u) for u in (1, 2, 3, 4)], "2030-01-01T14:25:00+09:00", False, "t")
+    save_odds(con, r.race_id, [OddsRec("win", str(u), 2.0 + u) for u in (1, 2, 3)], "2030-01-01T14:48:00+09:00", False, "t")
+    out = odds_quality(con, r.race_date, "JRA", now=datetime(2030, 1, 1, 16, tzinfo=JST))
+    assert (out["t30_rate"], out["t10_rate"], out["missing_rate"], out["n_snapshots"]) == (1.0, 1.0, 0.0, 2)
