@@ -276,6 +276,10 @@ def main(argv=None) -> int:
                 waiting = cooldown_status(con, source, granted=sources["sources"][source].get("permission", {}).get("status") == "granted")
                 if waiting:
                     print("fetch_cooldown", source, *waiting)
+            from .fetch_diagnostics import jra_refusal_summary
+            refusal = jra_refusal_summary(con)
+            if refusal:
+                print("jra_http_refusal", *refusal)
             for r in con.execute("SELECT org,MAX(race_date) FROM race WHERE EXISTS (SELECT 1 FROM result x WHERE x.race_id=race.race_id AND x.finish_pos=1) GROUP BY org"):
                 print("latest_result_date", *r)
         else:
@@ -308,3 +312,4 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
