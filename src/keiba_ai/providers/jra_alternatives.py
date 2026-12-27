@@ -10,7 +10,7 @@ import json
 import os
 import re
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -23,7 +23,8 @@ AHR = "ahr"
 COURSES = dict(zip(("sapporo", "hakodate", "fukushima", "niigata", "tokyo", "nakayama", "chukyo", "kyoto", "hanshin", "kokura"),
                    ((f"{i:02d}", n) for i, n in enumerate(("札幌", "函館", "福島", "新潟", "東京", "中山", "中京", "京都", "阪神", "小倉"), 1))))
 MAX_BYTES = 8 * 1024 * 1024
-MAX_AHR_DETAILS = 20  # <=21 requests/day, safely below 50 even across two day boundaries
+MAX_AHR_DETAILS = 36  # up to three JRA meetings, twelve races each
+AHR_UTC_BUDGET = 45  # provider free limit is 50; reserve five for other usage
 
 
 class FeedError(Exception):
@@ -102,6 +103,26 @@ def _weight(value):
         return None
 
 
+def _ahr_weight(value):
+    m = re.fullmatch(r"(\d{2}(?:\.\d+)?)\s*kg", str(value), re.I)
+    return _weight(m.group(1)) if m else None
+
+
+def _seconds(value):
+    m = re.fullmatch(r"(\d{1,2})(?::|m\s*)(\d{1,2}(?:\.\d+)?)(?:s)?", str(value))
+    if not m or float(m.group(2)) >= 60:
+        return None
+    n = int(m.group(1)) * 60 + float(m.group(2))
+    return n if 30 <= n <= 600 else None
+
+
+def _corners(value):
+    if not isinstance(value, list) or not 1 <= len(value) <= 6:
+        return None
+    positions = [_int(v, 1, 18) for v in value]
+    return "-".join(map(str, positions)) if all(positions) else None
+
+
 def _candidate(source, row, expected_dates, *, result=False):
     """Normalize only explicit fields; do not derive race numbers from array order."""
     if not isinstance(row, dict):
@@ -121,11 +142,11 @@ def _candidate(source, row, expected_dates, *, result=False):
             local = None
         post = local.strftime("%H:%M") if local and local.date().isoformat() == day else None
     else:
-        post = _time(row.get("time"))  # documented local scheduled time, not actual off_time
+        post = _time(row.get("time")) if row.get("time_zone") == "Asia/Tokyo" else None
     rs = row.get("runners")
-    field = row.get("field_size") if source == TRA else row.get("declared_runners")
-    # AHR detail's runners is the full field by contract, including non-runners.
-    count = len(rs) if source == AHR and isinstance(rs, list) else _int(field, 3, 18)
+    count = _int(row.get("field_size"), 3, 18)
+    complete = source != AHR or (row.get("field_complete") is True and
+                                count is not None and _int(row.get("runners_held"), 3, 18) == count)
     entries = []
     if isinstance(rs, list) and len(rs) <= 18:
         for r in rs:
@@ -141,20 +162,63 @@ def _candidate(source, row, expected_dates, *, result=False):
             status = ("finished" if pos and run_status == "ran" else
                       "scratched" if not pos and run_status in ("non_runner", "withdrawn") else
                       "disq" if not pos and run_status == "disqualified" else None) if result else None
-            entries.append(dict(num=num, id=hid, name=name, age=_int(r.get("age"), 2, 20),
-                                weight=_weight(r.get("weight_kg")), sex={"C":"牡", "H":"牡", "M":"牝", "F":"牝", "G":"セ"}.get(str(r.get("sex_code")).upper()),
-                                status=status, pos=pos if result else None))
+            entry = dict(num=num, id=hid, name=name, age=_int(r.get("age"), 2, 20),
+                         weight=_ahr_weight(r.get("weight")) if source == AHR else _weight(r.get("weight_kg")),
+                         sex={"C":"牡", "H":"牡", "M":"牝", "F":"牝", "G":"セ"}.get(str(r.get("sex_code")).upper()),
+                         status=status, pos=pos if result else None)
+            if source == AHR:
+                sections = r.get("sections") if isinstance(r.get("sections"), dict) else {}
+                entry.update(jockey_id=_id(r.get("jockey_id")), jockey_name=_str(r.get("jockey")),
+                             trainer_id=_id(r.get("trainer_id")), trainer_name=_str(r.get("trainer")),
+                             body_weight=_int(sections.get("declared_weight"), 200, 800),
+                             time_sec=_seconds(sections.get("finish_time")), corners=_corners(sections.get("positions")),
+                             margin=_str(r.get("beaten_distance"), 40))
+            entries.append(entry)
     return dict(source=source, id=ident, day=day, course=course[0], course_name=course[1], post=post,
                 race_no=_int(row.get("race_number"), 1, 12), name=_str(row.get("race_name") if source == TRA else row.get("name")),
                 surface={"turf":"芝", "dirt":"ダート"}.get(str(row.get("surface")).lower()),
-                distance=_distance(row.get("distance")), count=count, entries=entries,
+                distance=_distance(row.get("distance")), count=count, entries=entries, complete=complete,
+                going=_str(row.get("going"), 40), winning_time_sec=_seconds(row.get("winning_time")),
                 kind="result" if result else "card", settled=row.get("result_available") is True if result else False)
 
 
 def _full(c):
     es = c["entries"]
-    return (3 <= len(es) <= 18 and len(es) == c["count"] and
+    return (c.get("complete", c["source"] != AHR) and 3 <= len(es) <= 18 and len(es) == c["count"] and
             len({e["num"] for e in es}) == len(es) and len({e["id"] for e in es}) == len(es))
+
+
+def _settled_field(c, now):
+    if not (c["kind"] == "result" and c["settled"] and c["post"] and _full(c)
+            and c["day"] < now.date().isoformat()):
+        return False
+    if any(e["status"] not in ("finished", "scratched", "disq") or
+           (e["status"] == "finished") != (e["pos"] is not None) for e in c["entries"]):
+        return False
+    positions = sorted(e["pos"] for e in c["entries"] if e["pos"] is not None)
+    return bool(positions and positions[0] == 1 and
+                all(p == i + 1 or (i > 0 and p == positions[i-1]) for i, p in enumerate(positions)))
+
+
+def _archive(con, c, now):
+    """Private first-seen settled snapshot, not canonical JRA identities or training labels."""
+    if c["source"] != AHR or not _settled_field(c, now):
+        return 0
+    cur = con.execute("""INSERT OR IGNORE INTO jra_alt_result_archive
+        (source,external_id,race_date,course_code,post_time,name,surface,distance,going,winning_time_sec,field_size,observed_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (c["source"], c["id"], c["day"], c["course"], c["post"], c["name"], c["surface"], c["distance"],
+         c.get("going"), c.get("winning_time_sec"), c["count"], now.isoformat(timespec="seconds")))
+    if cur.rowcount != 1:
+        return 0
+    con.executemany("""INSERT INTO jra_alt_result_runner
+        (source,external_id,umaban,external_horse_id,horse_name,age,carried_weight,jockey_id,jockey_name,
+         trainer_id,trainer_name,body_weight,finish_pos,status,time_sec,corners,margin)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        [(c["source"], c["id"], e["num"], e["id"], e["name"], e["age"], e["weight"], e.get("jockey_id"),
+          e.get("jockey_name"), e.get("trainer_id"), e.get("trainer_name"), e.get("body_weight"), e["pos"],
+          e["status"], e.get("time_sec"), e.get("corners"), e.get("margin")) for e in c["entries"]])
+    return len(c["entries"])
 
 
 def _map(raw):
@@ -220,14 +284,10 @@ def promote(con, c, maps, now):
             matched = _horse(con, c, e, maps, {official[e["num"]]})
             if matched is None or e["status"] is None:
                 return "identity_conflict", None
-        positions = sorted(e["pos"] for e in c["entries"] if e["pos"] is not None)
-        if not positions or positions[0] != 1 or any(p > len(positions) for p in positions):
+        if not _settled_field(c, now):
             return "incomplete_result", None
-        # Validate competition-ranking sequence (dead heats allowed).
-        if any(p != i + 1 and (i == 0 or p != positions[i-1]) for i, p in enumerate(positions)):
-            return "incomplete_result", None
-        con.executemany("INSERT INTO result(race_id,umaban,finish_pos,status) VALUES (?,?,?,?)",
-                        [(rid, e["num"], e["pos"], e["status"]) for e in c["entries"]])
+        con.executemany("INSERT INTO result(race_id,umaban,finish_pos,status,time_sec) VALUES (?,?,?,?,?)",
+                        [(rid, e["num"], e["pos"], e["status"], e.get("time_sec")) for e in c["entries"]])
         return "result_imported", rid
     if existing:
         if existing[0] != "jra_alt_cards":
@@ -269,9 +329,10 @@ def promote(con, c, maps, now):
     return "card_imported", rid
 
 
-def stage(con, c, maps, now):
+def stage(con, c, maps, now, *, stats=None):
     # Single transaction for normalized candidate, promoted records and provenance.
     with con:
+        archived = _archive(con, c, now)
         state, rid = promote(con, c, maps, now)
         if c["kind"] == "card":
             prior = con.execute("SELECT race_id FROM jra_alt_stage WHERE source=? AND external_id=? AND kind='card'",
@@ -288,7 +349,26 @@ def stage(con, c, maps, now):
           WHERE NOT (jra_alt_stage.kind='result' AND jra_alt_stage.state='result_imported')""",
           (c["source"], c["id"], c["kind"], c["day"], c["course"], now.isoformat(timespec="seconds"), state, rid,
            json.dumps(c, ensure_ascii=False, separators=(",", ":"))))
+    if stats is not None and archived:
+        stats["archived"] += 1
+        stats["archive_runners"] += archived
     return state
+
+
+def _reserve_ahr(con, now):
+    day = now.astimezone(timezone.utc).date().isoformat()
+    with con:
+        con.execute("INSERT OR IGNORE INTO jra_alt_quota(source,utc_day,requests) VALUES(?,?,0)", (AHR, day))
+        cur = con.execute("UPDATE jra_alt_quota SET requests=requests+1 WHERE source=? AND utc_day=? AND requests<?",
+                          (AHR, day, AHR_UTC_BUDGET))
+        return cur.rowcount == 1
+
+
+def archive_summary(con):
+    """Aggregate-only observability for public logs, including explicit zero counts."""
+    row = con.execute("""SELECT COUNT(*),COALESCE(SUM(field_size),0),MAX(race_date)
+                         FROM jra_alt_result_archive WHERE source=?""", (AHR,)).fetchone()
+    return (AHR, row[0], row[1], row[2] or "-")
 
 
 def _record_attempt(con, source, day, slot, now):
@@ -319,7 +399,8 @@ def run(con, kind, *, now=None, env=None, get=fetch, pause=time.sleep):
     env = os.environ if env is None else env
     day = now.date().isoformat()
     source = TRA if kind == "cards" else AHR
-    stats = dict(source=source, kind=kind, status="missing_credentials", requests=0, rows_received=0, candidates=0, cards=0, results=0, staged=0, http_status=None)
+    stats = dict(source=source, kind=kind, status="missing_credentials", requests=0, rows_received=0, candidates=0, cards=0, results=0, staged=0,
+                 archived=0, archive_runners=0, eligible_details=0, details_fetched=0, unrequested_details=0, http_status=None)
     if source == TRA:
         user, password = env.get("KEIBA_TRA_USER"), env.get("KEIBA_TRA_PASSWORD")
         if not user or not password:
@@ -346,6 +427,8 @@ def run(con, kind, *, now=None, env=None, get=fetch, pause=time.sleep):
     def call(url):
         if stats["requests"]:
             pause(7 if source == AHR else 2)
+        if source == AHR and not _reserve_ahr(con, now if fixed_now else datetime.now(JST)):
+            raise FeedError("quota_budget", stats["http_status"])
         stats["requests"] += 1
         body = get(url, headers)
         stats["http_status"] = 200
@@ -356,7 +439,7 @@ def run(con, kind, *, now=None, env=None, get=fetch, pause=time.sleep):
             return
         stats["candidates"] += 1
         observed = now if fixed_now else datetime.now(JST)
-        state = stage(con, c, maps, observed)
+        state = stage(con, c, maps, observed, stats=stats)
         if state == "card_imported":
             stats["cards"] += 1
         elif state == "result_imported":
@@ -379,6 +462,7 @@ def run(con, kind, *, now=None, env=None, get=fetch, pause=time.sleep):
             base = "https://api.apihorseracing.com/v1"
             data = call(base + "/results/" + yesterday + "?region=JPN")
             seen = set()
+            eligible = []
             for meeting in _list(data, "data"):
                 if not isinstance(meeting, dict) or str(meeting.get("region")).upper() != "JPN" or not _course(meeting.get("course")) or meeting.get("date") != yesterday:
                     continue
@@ -388,14 +472,17 @@ def run(con, kind, *, now=None, env=None, get=fetch, pause=time.sleep):
                     ident = _id(race.get("race_id")) if isinstance(race, dict) else None
                     if not ident or ident in seen or race.get("result_available") is not True:
                         continue
-                    if len(seen) >= MAX_AHR_DETAILS:
-                        break
                     seen.add(ident)
-                    detail = call(base + "/races/" + ident)
-                    row = detail.get("data") if isinstance(detail, dict) else None
-                    if not isinstance(row, dict) or row.get("race_id") != ident or _course(row.get("course")) != _course(meeting.get("course")):
-                        raise FeedError("unexpected_schema", 200)
-                    process(_candidate(source, row, {yesterday}, result=True))
+                    eligible.append((ident, _course(meeting.get("course"))))
+            stats["eligible_details"] = stats["unrequested_details"] = len(eligible)
+            for ident, course in eligible[:MAX_AHR_DETAILS]:
+                detail = call(base + "/races/" + ident)
+                stats["details_fetched"] += 1
+                stats["unrequested_details"] -= 1
+                row = detail.get("data") if isinstance(detail, dict) else None
+                if not isinstance(row, dict) or row.get("race_id") != ident or _course(row.get("course")) != course:
+                    raise FeedError("unexpected_schema", 200)
+                process(_candidate(source, row, {yesterday}, result=True))
         stats["status"] = "ok"
         _finish(con, source, day, slot, "ok", stats["http_status"])
     except FeedError as exc:

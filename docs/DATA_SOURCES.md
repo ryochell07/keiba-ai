@@ -85,7 +85,7 @@ JRA公式の HTTP 拒否や robots の方針は変更しない。これは拒否
 | API | 無料エンドポイント | 制約 |
 |---|---|---|
 | [The Racing API](https://www.theracingapi.com/) | `/v1/racecards/free` | 当日・翌日の基本出馬表。日本は一部のみ。JRAの発売中オッズには使わない。 |
-| [APIHorseRacing](https://apihorseracing.com/documentation/free-key) | `/v1/results/{date}?region=JPN`、`/v1/races/{race_id}` | 前日の確定結果のみ。50要求/日、無料では価格なし。こちらは最大21要求/日。 |
+| [APIHorseRacing](https://apihorseracing.com/documentation/free-key) | `/v1/results/{date}?region=JPN`、`/v1/races/{race_id}` | 前日の確定結果のみ。50要求/日、無料では価格なし。日本3会場分の最大36レース詳細＋一覧1要求。UTC日ごとのアプリ内上限45要求（他の利用分は別途考慮）。 |
 
 参照: [TRA API仕様](https://api.theracingapi.com/documentation)、[TRA利用条件](https://www.theracingapi.com/terms-of-service)、
 [AHR日別結果](https://apihorseracing.com/documentation/results)、[AHRレース詳細](https://apihorseracing.com/documentation/races)。
@@ -98,7 +98,9 @@ JRA公式の HTTP 拒否や robots の方針は変更しない。これは拒否
 3. 無料プランを確認後、repository variable `KEIBA_ALT_FREE_ENABLED` を `1` に設定する。
 4. 次回の通常の raceday / daily で `jra_alt` ログを確認する。認証なしなら
    `missing_credentials`、無効なら `disabled`。取得できた候補・正式登録・隔離件数を別々に出す。
-   `status` では集計 `jra_alt_stage` と最後の応答 `jra_alt_http` を表示する。
+   `status` では集計 `jra_alt_stage` と最後の応答 `jra_alt_http`、
+   独立結果の `jra_alt_archive`（取得元・保存レース数・保存頭数・最新日）と
+   `jra_alt_quota`（取得元・UTC日・要求予約数）を表示する。
    `raceday` は出馬表のみ、`daily` は出馬表と前日結果。新しい定期実行は追加しない。
    出馬表は6時間の枠ごとに当日/翌日を各1回（最大8要求/日）、結果は1日1回。
    失敗後は同日中は再要求せず、401/403/429の場合はさらに最低24時間停止する。
@@ -108,6 +110,15 @@ JRA公式の HTTP 拒否や robots の方針は変更しない。これは拒否
 - 外部IDをJRAのIDと見なさない。馬番、日付、競馬場、発走時刻、全頭の同一性が
   一致した既登録レースの前日確定結果のみ補完する。未確定・部分結果・不明な着順は隔離。
   払戻・最終/発売中オッズを推定しない。公式の回復基準日は独立APIの結果だけで進めない。
+- APIHorseRacingの実レスポンス形式に合わせ、`field_complete`、`field_size`、
+  `runners_held`、全頭の一意性、確定状態、着順、JST時刻を確認する。
+  完全な確定結果は公式IDが照合できなくても暗号化DBの独立アーカイブ
+  `jra_alt_result_archive` / `jra_alt_result_runner` に初回確認時点のスナップショットとして保存する。
+  外部馬・騎手・調教師ID、斤量（明示kg）、馬体重、走破タイム、通過順など、明示された項目のみ取り込む。
+  同じ外部IDは二重登録しない。公式IDと照合できない結果を学習・予測に使わない。
+  `jra_alt` の `eligible_details`、`details_fetched`、`unrequested_details`、
+  `archived`、`archive_runners`、`results` は取得・独立保存・正式登録の別集計。
+  前日結果だけでは当日の出馬表や予測を復旧できない。
 - 新規出馬表は外部のレースIDと全頭IDの明示的な対応表、発走前、距離、馬場、年齢、
   性別、明示的なkg表記の斤量、完全な頭数を要求する。対応表がない候補は隔離する。
   `KEIBA_ALT_IDENTITIES` は任意の **検証済み** 対応表のJSON（例:
@@ -115,7 +126,7 @@ JRA公式の HTTP 拒否や robots の方針は変更しない。これは拒否
   例の値は架空で、そのまま設定しない。英語馬名を推測でカタカナに変換しない。
 - 公式の出馬表・確定結果・予測台帳は上書きしない。補完カードだけで公式の発売中オッズや
   当日結果の追加要求を発生させない。補完カードはオッズ未取得のAI単独予測のみになり得る。
-  同じ出馬表の再取得は全頭・競走条件を照合して確認時刻を更新。変更・照合失敗または6時間を超える古い確認は補完カードの予測を停止し、最新表示を削除（予測台帳は維持）。現時点の第三者API実レスポンスは未確認のため、
+  同じ出馬表の再取得は全頭・競走条件を照合して確認時刻を更新。変更・照合失敗または6時間を超える古い確認は補完カードの予測を停止し、最新表示を削除（予測台帳は維持）。The Racing APIの実レスポンスは未確認のため、
   実データの形式や対応表が揃わない場合は登録せず、取得はできても予測復旧とは見なさない。
 - 無効化は `KEIBA_ALT_FREE_ENABLED` を削除する。過去の候補/記録は維持される。
   既存のオフラインHTML取り込みも利用可能。無料APIだけでは全JRA開催・リアルタイムオッズ・過去欠損の完全復旧は保証できない。
