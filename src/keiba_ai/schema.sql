@@ -250,3 +250,16 @@ CREATE TRIGGER IF NOT EXISTS model_bundle_no_delete BEFORE DELETE ON model_bundl
 CREATE TRIGGER IF NOT EXISTS prediction_legacy_no_update BEFORE UPDATE ON prediction BEGIN SELECT RAISE(ABORT, '旧予測テーブルは凍結しています'); END;
 CREATE TRIGGER IF NOT EXISTS prediction_legacy_no_delete BEFORE DELETE ON prediction BEGIN SELECT RAISE(ABORT, '旧予測テーブルは凍結しています'); END;
 CREATE TRIGGER IF NOT EXISTS prediction_legacy_no_insert BEFORE INSERT ON prediction BEGIN SELECT RAISE(ABORT, '旧予測テーブルは凍結しています'); END;
+
+-- Independent licensed free API staging; stored only in the encrypted state.
+CREATE TABLE IF NOT EXISTS jra_alt_attempt (
+  source TEXT NOT NULL, day TEXT NOT NULL, slot TEXT NOT NULL, started_at TEXT NOT NULL,
+  state TEXT NOT NULL, http_status INTEGER, PRIMARY KEY(source,day,slot)
+);
+CREATE TABLE IF NOT EXISTS jra_alt_stage (
+  source TEXT NOT NULL, external_id TEXT NOT NULL, kind TEXT NOT NULL,
+  race_date TEXT NOT NULL, course_code TEXT NOT NULL, observed_at TEXT NOT NULL,
+  state TEXT NOT NULL, race_id TEXT, payload TEXT NOT NULL,
+  PRIMARY KEY(source,external_id,kind)
+);
+CREATE INDEX IF NOT EXISTS idx_jra_alt_stage_race ON jra_alt_stage(race_id,state);

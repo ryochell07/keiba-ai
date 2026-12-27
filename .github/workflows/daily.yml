@@ -49,6 +49,19 @@ jobs:
       - uses: ./.github/actions/pull-state
         env:
           KEIBA_STATE_KEY: ${{ secrets.KEIBA_STATE_KEY }}
+      - name: 独立無料APIの出馬表
+        env:
+          KEIBA_ALT_FREE_ENABLED: ${{ vars.KEIBA_ALT_FREE_ENABLED }}
+          KEIBA_TRA_USER: ${{ secrets.KEIBA_TRA_USER }}
+          KEIBA_TRA_PASSWORD: ${{ secrets.KEIBA_TRA_PASSWORD }}
+          KEIBA_ALT_IDENTITIES: ${{ secrets.KEIBA_ALT_IDENTITIES }}
+        run: .venv/bin/keiba jra-alt --kind cards
+      - name: 独立無料APIの前日確定結果
+        env:
+          KEIBA_ALT_FREE_ENABLED: ${{ vars.KEIBA_ALT_FREE_ENABLED }}
+          KEIBA_AHR_KEY: ${{ secrets.KEIBA_AHR_KEY }}
+          KEIBA_ALT_IDENTITIES: ${{ secrets.KEIBA_ALT_IDENTITIES }}
+        run: .venv/bin/keiba jra-alt --kind results
       - name: 日次処理
         env:
           RETRAIN: ${{ inputs.retrain }}

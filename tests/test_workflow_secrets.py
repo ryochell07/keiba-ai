@@ -8,7 +8,7 @@ from keiba_ai import config
 
 GITHUB = config.ROOT / ".github"
 PRODUCTION = ("daily", "raceday", "backfill", "retrain")
-SECRET_NAMES = ("KEIBA_STATE_KEY", "KEIBA_SITE_PASSPHRASE")
+SECRET_NAMES = ("KEIBA_STATE_KEY", "KEIBA_SITE_PASSPHRASE", "KEIBA_TRA_USER", "KEIBA_TRA_PASSWORD", "KEIBA_AHR_KEY", "KEIBA_ALT_IDENTITIES")
 STATE_ACTIONS = ("./.github/actions/pull-state", "./.github/actions/push-state")
 PINNED = re.compile(r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$")
 
@@ -35,6 +35,10 @@ def _needs(step):
         need.add("KEIBA_STATE_KEY")
     if re.search(r"keiba (daily|site)\b", step.get("run", "")):
         need.add("KEIBA_SITE_PASSPHRASE")
+    if "keiba jra-alt --kind cards" in step.get("run", ""):
+        need.update(("KEIBA_TRA_USER", "KEIBA_TRA_PASSWORD", "KEIBA_ALT_IDENTITIES"))
+    if "keiba jra-alt --kind results" in step.get("run", ""):
+        need.update(("KEIBA_AHR_KEY", "KEIBA_ALT_IDENTITIES"))
     return need
 
 
@@ -75,6 +79,9 @@ def test_production_steps_get_exactly_the_secrets_they_use():
             assert all(k in SECRET_NAMES for k, v in env.items() if "secrets." in v), label
             if not step.get("uses", "./").startswith("./"):
                 assert not given, label
+        assert given_count["KEIBA_TRA_USER"] == given_count["KEIBA_TRA_PASSWORD"] == (1 if name in ("daily", "raceday") else 0)
+        assert given_count["KEIBA_AHR_KEY"] == (1 if name == "daily" else 0)
+        assert given_count["KEIBA_ALT_IDENTITIES"] == (2 if name == "daily" else 1 if name == "raceday" else 0)
         assert given_count["KEIBA_STATE_KEY"] == 2, name      # 取得と保存
         assert given_count["KEIBA_SITE_PASSPHRASE"] == (1 if name in ("daily", "raceday") else 0), name
 

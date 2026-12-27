@@ -74,3 +74,48 @@ JRA 側のアクセス制御が変わった可能性が高いですが、JRA の
 - テストのフィクスチャはすべて架空データです
 - クラウドに置く状態ファイルは AES-256-GCM で暗号化します
 - 閲覧ページの予測データも暗号化し、合言葉がないと読めません
+
+## 独立の無料API（2026-12-27追加、初期状態は無効）
+
+JRA公式の HTTP 拒否や robots の方針は変更しない。これは拒否された
+サイトへの再要求・IP変更・偽装ではなく、別事業者が提供する文書化されたAPI。
+個人利用のみ。再配布・公開は禁止し、候補は暗号化された状態DB内に保存する。
+新規契約・課金・無料トライアルからの自動更新は行わない。
+
+| API | 無料エンドポイント | 制約 |
+|---|---|---|
+| [The Racing API](https://www.theracingapi.com/) | `/v1/racecards/free` | 当日・翌日の基本出馬表。日本は一部のみ。JRAの発売中オッズには使わない。 |
+| [APIHorseRacing](https://apihorseracing.com/documentation/free-key) | `/v1/results/{date}?region=JPN`、`/v1/races/{race_id}` | 前日の確定結果のみ。50要求/日、無料では価格なし。こちらは最大21要求/日。 |
+
+参照: [TRA API仕様](https://api.theracingapi.com/documentation)、[TRA利用条件](https://www.theracingapi.com/terms-of-service)、
+[AHR日別結果](https://apihorseracing.com/documentation/results)、[AHRレース詳細](https://apihorseracing.com/documentation/races)。
+
+### 有効化と検証
+
+1. 各事業者に個人用・有料契約なしの無料アカウントを登録し、利用条件を確認する。
+2. GitHub Actions の repository secrets に `KEIBA_TRA_USER`、`KEIBA_TRA_PASSWORD`、
+   `KEIBA_AHR_KEY` を登録する（利用するAPIの分だけでよい）。秘密情報はログ・Issue・チャットに書かない。
+3. 無料プランを確認後、repository variable `KEIBA_ALT_FREE_ENABLED` を `1` に設定する。
+4. 次回の通常の raceday / daily で `jra_alt` ログを確認する。認証なしなら
+   `missing_credentials`、無効なら `disabled`。取得できた候補・正式登録・隔離件数を別々に出す。
+   `status` では集計 `jra_alt_stage` と最後の応答 `jra_alt_http` を表示する。
+   `raceday` は出馬表のみ、`daily` は出馬表と前日結果。新しい定期実行は追加しない。
+   出馬表は6時間の枠ごとに当日/翌日を各1回（最大8要求/日）、結果は1日1回。
+   失敗後は同日中は再要求せず、401/403/429の場合はさらに最低24時間停止する。
+
+### IDの照合・データ品質
+
+- 外部IDをJRAのIDと見なさない。馬番、日付、競馬場、発走時刻、全頭の同一性が
+  一致した既登録レースの前日確定結果のみ補完する。未確定・部分結果・不明な着順は隔離。
+  払戻・最終/発売中オッズを推定しない。公式の回復基準日は独立APIの結果だけで進めない。
+- 新規出馬表は外部のレースIDと全頭IDの明示的な対応表、発走前、距離、馬場、年齢、
+  性別、明示的なkg表記の斤量、完全な頭数を要求する。対応表がない候補は隔離する。
+  `KEIBA_ALT_IDENTITIES` は任意の **検証済み** 対応表のJSON（例:
+  `{"races":{"tra:外部ID":"J202612270501"},"horses":{"tra:外部馬ID":"J2020000001","ahr:外部馬ID":"J2020000001"}}`）。
+  例の値は架空で、そのまま設定しない。英語馬名を推測でカタカナに変換しない。
+- 公式の出馬表・確定結果・予測台帳は上書きしない。補完カードだけで公式の発売中オッズや
+  当日結果の追加要求を発生させない。補完カードはオッズ未取得のAI単独予測のみになり得る。
+  同じ出馬表の再取得は登録済み扱い。現時点の第三者API実レスポンスは未確認のため、
+  実データの形式や対応表が揃わない場合は登録せず、取得はできても予測復旧とは見なさない。
+- 無効化は `KEIBA_ALT_FREE_ENABLED` を削除する。過去の候補/記録は維持される。
+  既存のオフラインHTML取り込みも利用可能。無料APIだけでは全JRA開催・リアルタイムオッズ・過去欠損の完全復旧は保証できない。
