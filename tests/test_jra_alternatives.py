@@ -210,6 +210,13 @@ class Alternatives(unittest.TestCase):
         self.assertEqual((out["status"], out["requests"], out["cards"]), ("unexpected_schema", 1, 0))
         self.assertNotIn("SECRET", str(out))
 
+    def test_unexpected_exception_does_not_stop_the_job(self):
+        def broken(*args): raise AttributeError("SECRET")
+        out = alt.run(self.con, "cards", env=ENV, now=NOW, get=broken)
+        self.assertEqual((out["status"], out["error_type"]), ("unexpected_error", "AttributeError"))
+        self.assertNotIn("SECRET", str(out))
+        self.assertEqual(self.con.execute("SELECT state FROM jra_alt_attempt").fetchone()[0], "failed")
+
 
 if __name__ == "__main__":
     unittest.main()

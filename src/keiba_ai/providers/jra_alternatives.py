@@ -493,4 +493,9 @@ def run(con, kind, *, now=None, env=None, get=fetch, pause=time.sleep):
         con.rollback()
         stats["status"] = "unexpected_schema"
         _finish(con, source, day, slot, "failed", stats["http_status"])
+    except Exception as exc:
+        # 上で想定していない例外でも、同じジョブの地方の処理は止めない。公開ログには型名だけを出す
+        con.rollback()
+        stats["status"], stats["error_type"] = "unexpected_error", type(exc).__name__
+        _finish(con, source, day, slot, "failed", stats["http_status"])
     return stats
