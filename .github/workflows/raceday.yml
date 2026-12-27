@@ -25,6 +25,8 @@ jobs:
       - uses: ./.github/actions/pull-state
         env:
           KEIBA_STATE_KEY: ${{ secrets.KEIBA_STATE_KEY }}
+      - name: 独立HTMLの中央出馬表・単複オッズ
+        run: .venv/bin/keiba jra-sportsnavi
       - name: 独立無料APIの出馬表
         env:
           KEIBA_ALT_FREE_ENABLED: ${{ vars.KEIBA_ALT_FREE_ENABLED }}
