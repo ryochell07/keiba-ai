@@ -142,7 +142,7 @@ def _candidate(source, row, expected_dates, *, result=False):
                       "scratched" if not pos and run_status in ("non_runner", "withdrawn") else
                       "disq" if not pos and run_status == "disqualified" else None) if result else None
             entries.append(dict(num=num, id=hid, name=name, age=_int(r.get("age"), 2, 20),
-                                weight=_weight(r.get("weight_kg")), sex={"M":"牡", "F":"牝", "G":"セ"}.get(str(r.get("sex_code")).upper()),
+                                weight=_weight(r.get("weight_kg")), sex={"C":"牡", "H":"牡", "M":"牝", "F":"牝", "G":"セ"}.get(str(r.get("sex_code")).upper()),
                                 status=status, pos=pos if result else None))
     return dict(source=source, id=ident, day=day, course=course[0], course_name=course[1], post=post,
                 race_no=_int(row.get("race_number"), 1, 12), name=_str(row.get("race_name") if source == TRA else row.get("name")),
@@ -230,7 +230,21 @@ def promote(con, c, maps, now):
                         [(rid, e["num"], e["pos"], e["status"]) for e in c["entries"]])
         return "result_imported", rid
     if existing:
-        return "already_has_card", rid  # never overwrite an official or previously validated card
+        if existing[0] != "jra_alt_cards":
+            return "already_has_card", rid  # never overwrite an official card
+        ref = con.execute("SELECT source_ref FROM race WHERE race_id=?", (rid,)).fetchone()[0]
+        if ref != c["id"] or explicit != rid:
+            return "card_conflict", rid
+        official = {r[0]: (r[1], r[2], r[3], r[4]) for r in con.execute(
+            "SELECT umaban,horse_id,age,sex,carried_weight FROM entry WHERE race_id=?", (rid,))}
+        fields = con.execute("SELECT surface,distance FROM race WHERE race_id=?", (rid,)).fetchone()
+        if set(official) != {e["num"] for e in c["entries"]} or tuple(fields) != (c["surface"], c["distance"]):
+            return "card_conflict", rid
+        for e in c["entries"]:
+            h = _horse(con, c, e, maps, {official[e["num"]][0]})
+            if h is None or official[e["num"]] != (h[0], e["age"], e["sex"], e["weight"]):
+                return "card_conflict", rid
+        return "card_verified", rid  # refresh verification only, never change stored roster
     # A new card requires explicit, verified source-ID mapping. Incomplete third-party
     # listings have no safe race number, and order is not a valid substitute.
     if not explicit or not rid or not c["name"] or not c["surface"] or not c["distance"]:
@@ -259,10 +273,19 @@ def stage(con, c, maps, now):
     # Single transaction for normalized candidate, promoted records and provenance.
     with con:
         state, rid = promote(con, c, maps, now)
+        if c["kind"] == "card":
+            prior = con.execute("SELECT race_id FROM jra_alt_stage WHERE source=? AND external_id=? AND kind='card'",
+                                (c["source"], c["id"])).fetchone()
+            if prior and prior[0] and state not in ("card_verified", "already_has_card", "card_imported"):
+                local = con.execute("SELECT source FROM race WHERE race_id=?", (prior[0],)).fetchone()
+                if local and local[0] == "jra_alt_cards":
+                    state, rid = "card_conflict", prior[0]
+            if state == "card_conflict" and rid:
+                con.execute("DELETE FROM prediction_display WHERE race_id=?", (rid,))
         con.execute("""INSERT INTO jra_alt_stage(source,external_id,kind,race_date,course_code,observed_at,state,race_id,payload)
           VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source,external_id,kind) DO UPDATE SET
-          observed_at=excluded.observed_at,state=CASE WHEN jra_alt_stage.state IN ('result_imported','card_imported')
-          THEN jra_alt_stage.state ELSE excluded.state END,race_id=COALESCE(jra_alt_stage.race_id,excluded.race_id),payload=excluded.payload""",
+          observed_at=excluded.observed_at,state=excluded.state,race_id=COALESCE(jra_alt_stage.race_id,excluded.race_id),payload=excluded.payload
+          WHERE NOT (jra_alt_stage.kind='result' AND jra_alt_stage.state='result_imported')""",
           (c["source"], c["id"], c["kind"], c["day"], c["course"], now.isoformat(timespec="seconds"), state, rid,
            json.dumps(c, ensure_ascii=False, separators=(",", ":"))))
     return state
@@ -296,7 +319,7 @@ def run(con, kind, *, now=None, env=None, get=fetch, pause=time.sleep):
     env = os.environ if env is None else env
     day = now.date().isoformat()
     source = TRA if kind == "cards" else AHR
-    stats = dict(source=source, kind=kind, status="missing_credentials", requests=0, candidates=0, cards=0, results=0, staged=0, http_status=None)
+    stats = dict(source=source, kind=kind, status="missing_credentials", requests=0, rows_received=0, candidates=0, cards=0, results=0, staged=0, http_status=None)
     if source == TRA:
         user, password = env.get("KEIBA_TRA_USER"), env.get("KEIBA_TRA_PASSWORD")
         if not user or not password:
@@ -347,7 +370,9 @@ def run(con, kind, *, now=None, env=None, get=fetch, pause=time.sleep):
             expected = {day, (now.date() + timedelta(days=1)).isoformat()}
             for selector in ("today", "tomorrow"):
                 data = call("https://api.theracingapi.com/v1/racecards/free?day=" + selector)
-                for row in _list(data, "racecards"):
+                rows = _list(data, "racecards")
+                stats["rows_received"] += len(rows)
+                for row in rows:
                     process(_candidate(source, row, expected))
         else:
             yesterday = (now.date() - timedelta(days=1)).isoformat()
@@ -357,7 +382,9 @@ def run(con, kind, *, now=None, env=None, get=fetch, pause=time.sleep):
             for meeting in _list(data, "data"):
                 if not isinstance(meeting, dict) or str(meeting.get("region")).upper() != "JPN" or not _course(meeting.get("course")) or meeting.get("date") != yesterday:
                     continue
-                for race in _list(meeting, "races"):
+                rows = _list(meeting, "races")
+                stats["rows_received"] += len(rows)
+                for race in rows:
                     ident = _id(race.get("race_id")) if isinstance(race, dict) else None
                     if not ident or ident in seen or race.get("result_available") is not True:
                         continue

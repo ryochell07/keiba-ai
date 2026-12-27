@@ -26,7 +26,7 @@ def card():
             "off_dt": DAY+"T04:00:00Z", "race_number": 2, "race_name": "架空競走",
             "surface": "Turf", "distance": "1600m", "field_size": 3,
             "runners": [{"number": str(i), "horse_id": f"h{i}", "horse": f"Test Horse {i}",
-                         "age": "4", "sex_code": "M", "weight_kg": 56} for i in range(1, 4)]}
+                         "age": "4", "sex_code": "H", "weight_kg": 56} for i in range(1, 4)]}
 
 
 def detail():
@@ -74,6 +74,18 @@ class Alternatives(unittest.TestCase):
         self.assertEqual(self.count("payout"), 0)
         row = self.con.execute("SELECT source FROM race WHERE race_date=?", (DAY,)).fetchone()
         self.assertEqual(row[0], "jra_alt_cards")
+
+    def test_later_roster_conflict_invalidates_alternative_card(self):
+        maps = {"races": {"tra:race_1": "J"+DAY.replace("-", "")+"0502"},
+                "horses": {f"tra:h{i}": f"J{2020000000+i}" for i in range(1, 4)}}
+        c = alt._candidate(alt.TRA, card(), {DAY})
+        self.assertEqual(alt.stage(self.con, c, maps, NOW), "card_imported")
+        self.assertEqual(alt.stage(self.con, c, maps, NOW+timedelta(minutes=20)), "card_verified")
+        c["entries"][0]["weight"] = 57
+        self.assertEqual(alt.stage(self.con, c, maps, NOW+timedelta(minutes=30)), "card_conflict")
+        self.assertEqual(self.con.execute("SELECT state FROM jra_alt_stage").fetchone()[0], "card_conflict")
+        self.assertEqual(self.count("race"), 2)
+        self.assertEqual(self.count("entry"), 6)
 
     def test_explicit_race_number_conflict_and_partial_fields_rejected(self):
         c = alt._candidate(alt.TRA, card(), {DAY})

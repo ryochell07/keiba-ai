@@ -165,6 +165,8 @@ def test_alternative_card_reaches_prediction_without_market_odds(world):
     from keiba_ai.db import JST
     from keiba_ai.providers import jra_alternatives as alt
     con, _ = world
+    if not con.execute("SELECT 1 FROM model_version WHERE org='JRA' AND status='active'").fetchone():
+        retrain_with_gate(con, "JRA", n_seeds=2)
     now = datetime(2030, 1, 5, 14, tzinfo=JST)
     day = now.date().isoformat()
     rid = "J203001050502"
@@ -175,7 +177,7 @@ def test_alternative_card_reaches_prediction_without_market_odds(world):
     row = {"race_id": "race_example", "course": "Tokyo", "date": day, "region": "JPN",
            "off_dt": day+"T07:00:00Z", "race_name": "架空補完競走", "surface": "Turf", "distance": "1600m", "field_size": 6,
            "runners": [{"number": i, "horse_id": f"h{i}", "horse": f"Example {i}", "age": 4,
-                        "sex_code": "M", "weight_kg": 56} for i in range(1,7)]}
+                        "sex_code": "H", "weight_kg": 56} for i in range(1,7)]}
     c = alt._candidate(alt.TRA, row, {day})
     assert alt.stage(con, c, {"races": {"tra:race_example": rid}, "horses": hs}, now) == "card_imported"
     out = predict_races(con, "JRA", day, at=now.isoformat())
