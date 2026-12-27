@@ -31,8 +31,14 @@ def card():
 
 def detail():
     return {"race_id": "rc_1", "course": "Tokyo", "date": YESTERDAY, "region": "JPN", "time": "13:00",
+            "time_zone": "Asia/Tokyo", "field_size": 3, "runners_held": 3, "field_complete": True,
+            "going": "Soft", "winning_time": "1m 12.30s", "surface": "Dirt", "distance": "1200m",
             "result_available": True, "runners": [{"cloth": i, "horse_id": f"hs_{i}", "horse": f"架空馬{i}",
-                                                  "position": i, "run_status": "ran"} for i in range(1, 4)]}
+                                                  "position": i, "run_status": "ran", "weight": "54kg",
+                                                  "age": 4, "jockey_id": f"j_{i}", "jockey": f"架空騎手{i}",
+                                                  "trainer_id": f"t_{i}", "trainer": f"架空調教師{i}",
+                                                  "sections": {"declared_weight": 480, "finish_time": "1:12.3",
+                                                               "positions": [i, i]}, "sp_decimal": None} for i in range(1, 4)]}
 
 
 class Alternatives(unittest.TestCase):
@@ -104,7 +110,9 @@ class Alternatives(unittest.TestCase):
             return {"data": detail()}
         out = alt.run(self.con, "results", env=ENV, now=NOW, get=get, pause=lambda _: None)
         self.assertEqual((out["requests"], out["results"]), (2, 1))
+        self.assertEqual((out["archived"], out["archive_runners"]), (1, 3))
         self.assertEqual(self.count("result"), 3)
+        self.assertEqual(self.con.execute("SELECT time_sec FROM result WHERE umaban=1").fetchone()[0], 72.3)
         self.assertEqual(self.count("payout"), 0)
         self.assertEqual(self.count("odds_snapshot"), 0)
         self.assertEqual(self.con.execute("SELECT source FROM race").fetchone()[0], "jra")
@@ -121,6 +129,65 @@ class Alternatives(unittest.TestCase):
         c = alt._candidate(alt.AHR, d, {YESTERDAY}, result=True)
         self.assertEqual(alt.stage(self.con, c, alt._map(None), NOW), "unmatched_result")
         self.assertEqual(self.count("result"), 0)
+
+    def test_unmatched_complete_race_archived_without_canonical_ids(self):
+        self.assertEqual(alt.archive_summary(self.con), (alt.AHR, 0, 0, "-"))
+        d = detail()
+        d["time"] = "12:00"
+        c = alt._candidate(alt.AHR, d, {YESTERDAY}, result=True)
+        self.assertEqual(alt.stage(self.con, c, alt._map(None), NOW), "unmatched_result")
+        self.assertEqual(self.count("jra_alt_result_archive"), 1)
+        self.assertEqual(self.count("jra_alt_result_runner"), 3)
+        self.assertEqual(alt.archive_summary(self.con), (alt.AHR, 1, 3, YESTERDAY))
+        self.assertEqual(self.count("race"), 1)
+        self.assertEqual(self.count("result"), 0)
+        self.assertEqual(self.count("odds_snapshot"), 0)
+        row = self.con.execute("SELECT carried_weight,body_weight,time_sec,corners,jockey_id FROM jra_alt_result_runner WHERE umaban=1").fetchone()
+        self.assertEqual(tuple(row), (54., 480, 72.3, "1-1", "j_1"))
+        alt.stage(self.con, c, alt._map(None), NOW)
+        self.assertEqual(self.count("jra_alt_result_runner"), 3)
+
+    def test_partial_or_unsettled_detail_never_archived_or_promoted(self):
+        for field, value in (("field_complete", False), ("runners_held", 2),
+                             ("field_size", 4), ("result_available", False), ("time_zone", "UTC")):
+            d = detail()
+            d[field] = value
+            alt.stage(self.con, alt._candidate(alt.AHR, d, {YESTERDAY}, result=True), alt._map(None), NOW)
+        d = detail()
+        d["runners"][1]["position"] = 3
+        alt.stage(self.con, alt._candidate(alt.AHR, d, {YESTERDAY}, result=True), alt._map(None), NOW)
+        self.assertEqual(self.count("jra_alt_result_archive"), 0)
+        self.assertEqual(self.count("result"), 0)
+
+    def test_three_meetings_full_budget(self):
+        def get(url, _headers):
+            if "/results/" in url:
+                return {"data": [{"region": "JPN", "course": course, "date": YESTERDAY,
+                                  "races": [{"race_id": f"{course}_{i}", "result_available": True} for i in range(1, 13)]}
+                                 for course in ("Tokyo", "Hanshin", "Nakayama")]}
+            course, i = url.rsplit("/", 1)[1].split("_")
+            d = detail()
+            d.update(course=course, race_id=f"{course}_{i}", time=f"{int(i)+4:02d}:00")
+            return {"data": d}
+        out = alt.run(self.con, "results", env=ENV, now=NOW, get=get, pause=lambda _: None)
+        self.assertEqual((out["status"], out["requests"], out["eligible_details"], out["details_fetched"],
+                          out["archived"], out["archive_runners"], out["unrequested_details"]),
+                         ("ok", 37, 36, 36, 36, 108, 0))
+        self.assertEqual(self.count("jra_alt_result_archive"), 36)
+
+    def test_utc_quota_reserved_before_request(self):
+        now = NOW.replace(hour=6)  # preceding UTC day
+        self.con.execute("INSERT INTO jra_alt_quota VALUES('ahr',?,44)", (YESTERDAY,))
+        self.con.commit()
+        calls = []
+        def get(url, _headers):
+            calls.append(url)
+            return {"data": [{"region": "JPN", "course": "Tokyo", "date": YESTERDAY,
+                              "races": [{"race_id": "rc_1", "result_available": True}]}]}
+        out = alt.run(self.con, "results", env=ENV, now=now, get=get, pause=lambda _: None)
+        self.assertEqual((out["status"], len(calls), out["unrequested_details"]), ("quota_budget", 1, 1))
+        self.assertEqual(self.con.execute("SELECT requests FROM jra_alt_quota").fetchone()[0], 45)
+        self.assertTrue(alt._reserve_ahr(self.con, NOW))  # new UTC day
 
     def test_refusal_latches_only_one_source_and_no_retry(self):
         def denied(*args): raise alt.FeedError("http_error", 403)

@@ -263,3 +263,24 @@ CREATE TABLE IF NOT EXISTS jra_alt_stage (
   PRIMARY KEY(source,external_id,kind)
 );
 CREATE INDEX IF NOT EXISTS idx_jra_alt_stage_race ON jra_alt_stage(race_id,state);
+-- Free API quota reservations, in UTC; reserve before each request.
+CREATE TABLE IF NOT EXISTS jra_alt_quota (
+  source TEXT NOT NULL, utc_day TEXT NOT NULL, requests INTEGER NOT NULL CHECK(requests>=0),
+  PRIMARY KEY(source,utc_day)
+);
+-- Verified complete third-party snapshots. Deliberately separate from canonical JRA race/entry/result.
+CREATE TABLE IF NOT EXISTS jra_alt_result_archive (
+  source TEXT NOT NULL, external_id TEXT NOT NULL, race_date TEXT NOT NULL,
+  course_code TEXT NOT NULL, post_time TEXT NOT NULL, name TEXT, surface TEXT, distance INTEGER,
+  going TEXT, winning_time_sec REAL, field_size INTEGER NOT NULL, observed_at TEXT NOT NULL,
+  PRIMARY KEY(source,external_id)
+);
+CREATE INDEX IF NOT EXISTS idx_jra_alt_archive_date ON jra_alt_result_archive(source,race_date);
+CREATE TABLE IF NOT EXISTS jra_alt_result_runner (
+  source TEXT NOT NULL, external_id TEXT NOT NULL, umaban INTEGER NOT NULL,
+  external_horse_id TEXT NOT NULL, horse_name TEXT NOT NULL, age INTEGER, carried_weight REAL,
+  jockey_id TEXT, jockey_name TEXT, trainer_id TEXT, trainer_name TEXT, body_weight INTEGER,
+  finish_pos INTEGER, status TEXT NOT NULL, time_sec REAL, corners TEXT, margin TEXT,
+  PRIMARY KEY(source,external_id,umaban),
+  FOREIGN KEY(source,external_id) REFERENCES jra_alt_result_archive(source,external_id)
+);

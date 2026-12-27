@@ -240,8 +240,10 @@ def main(argv=None) -> int:
             if args.cmd not in ("jra-results", "jra-odds") or out.get("races", 0):
                 _record(con, "jra", True)
         elif args.cmd == "jra-alt":
-            from .providers.jra_alternatives import run
+            from .providers.jra_alternatives import archive_summary, run
             print("jra_alt", json.dumps(run(con, args.kind), ensure_ascii=False))
+            # Normal production jobs execute jra-alt, not necessarily status.
+            print("jra_alt_archive", *archive_summary(con))
         elif args.cmd == "jra-import-html":
             from pathlib import Path
             from .providers.jra_import import import_html
@@ -285,6 +287,11 @@ def main(argv=None) -> int:
                 print("jra_alt_stage", *row)
             for row in con.execute("SELECT source,day,state,http_status FROM jra_alt_attempt a WHERE started_at=(SELECT MAX(started_at) FROM jra_alt_attempt b WHERE b.source=a.source)"):
                 print("jra_alt_http", *row)
+            from .providers.jra_alternatives import archive_summary
+            print("jra_alt_archive", *archive_summary(con))
+            for row in con.execute("""SELECT source,utc_day,requests FROM jra_alt_quota q
+                                      WHERE utc_day=(SELECT MAX(utc_day) FROM jra_alt_quota r WHERE r.source=q.source)"""):
+                print("jra_alt_quota", *row)
             from .fetch_diagnostics import jra_refusal_summary
             refusal = jra_refusal_summary(con)
             if refusal:
