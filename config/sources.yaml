@@ -32,6 +32,18 @@ sources:
       status: granted
       scope: personal_use_only
       evidence: "2026-11-05 利用者が地方競馬全国協会へ電話で確認。個人利用に限り自動取得可との回答 (口頭)"
+  sportsnavi:
+    enabled: true
+    name: スポーツナビ 中央競馬（独立HTML代替）
+    base_url: https://sports.yahoo.co.jp
+    automated_fetch: true
+    min_interval_sec: 10.0
+    terms_url: https://support.yahoo-net.jp/PccSports/s/article/H000006024
+    license_status: user_reported_personal_permission
+    license_note: >
+      利用者は2026-12-27に全候補の取得許諾を得たと申告。第三者の回答原文は未確認。
+      個人・非商用・非公開のみ。robotsやHTTP拒否は上書きしない。データの再配布禁止。
+    permission: {status: none, evidence: "利用者申告のみ。robots例外の書面は未確認"}
   netkeiba:
     enabled: false
     name: netkeiba

@@ -171,6 +171,7 @@ def main(argv=None) -> int:
     sub.add_parser("jra-results", help="当日の確定したレースの結果を取得 (未取得のレースがなければ要求しない)")
     sub.add_parser("jra-cards", help="公開中の出馬表を取得")
     sub.add_parser("jra-odds", help="発売中のオッズを取得時刻付きで保存")
+    sub.add_parser("jra-sportsnavi", help="許諾された公開HTMLの中央出馬表・発売中単複オッズ")
     p = sub.add_parser("jra-alt", help="無料API候補の取得と厳格な照合")
     p.add_argument("--kind", required=True, choices=("cards", "results"))
     p = sub.add_parser("jra-import-html", help="利用許諾のある保存済み出馬表・確定結果をオフライン取り込み")
@@ -239,6 +240,9 @@ def main(argv=None) -> int:
                 return 2
             if args.cmd not in ("jra-results", "jra-odds") or out.get("races", 0):
                 _record(con, "jra", True)
+        elif args.cmd == "jra-sportsnavi":
+            from .providers.sportsnavi import run
+            print("jra_sportsnavi", json.dumps(run(con, sources["sources"].get("sportsnavi", {})), ensure_ascii=False))
         elif args.cmd == "jra-alt":
             from .providers.jra_alternatives import archive_summary, run
             print("jra_alt", json.dumps(run(con, args.kind), ensure_ascii=False))
