@@ -90,6 +90,17 @@ def predict_races(con: sqlite3.Connection, org: str, from_date: str | None = Non
             if post is not None and now_dt >= post:
                 stats["skipped_started"] += 1   # 発走後は予測しない。発走前の記録と表示はそのまま残す
                 continue
+            source = con.execute("SELECT source FROM race WHERE race_id=?", (rid,)).fetchone()[0]
+            alternate = source == "jra_alt_cards"
+            if alternate:
+                # No fresh verified full-field declaration => no display/forecast.
+                observed = con.execute("""SELECT MAX(observed_at) FROM jra_alt_stage WHERE race_id=?
+                    AND kind='card' AND state IN ('card_imported','card_verified')""", (rid,)).fetchone()[0]
+                if not observed or not 0 <= (now_dt - datetime.fromisoformat(observed)).total_seconds() <= 6 * 3600:
+                    stats["skipped_alt_unverified"] = stats.get("skipped_alt_unverified", 0) + 1
+                    con.execute("DELETE FROM prediction_display WHERE race_id=?", (rid,))
+                    con.commit()
+                    continue
             stats["races"] += 1
             tp, mins = ledger.time_point(now_dt, post, race_date)
             odds = latest_odds(con, rid, predicted_at, include_final=False)
@@ -155,6 +166,9 @@ def predict_races(con: sqlite3.Connection, org: str, from_date: str | None = Non
                         o = None    # 0 は発売前か票なし。期待値は出さず「オッズ未取得」と表示する
                     ev, ev_max = expected(prob, o["odds"] if o else None, o["odds_max"] if o else None)
                     flags, conf = make_flags(prob, std, avg_runs, o, ev, verified.get(bet_type), now_dt, past_roi.get(bet_type))
+                    if alternate:
+                        flags = [*flags, "独立API補完・公式出馬表未確認"]
+                        conf = "C"
                     con.execute("""INSERT INTO prediction_display(race_id,bet_type,combo,model_version_id,prediction_id,predicted_at,prob,prob_std,
                                    odds,odds_max,odds_captured_at,ev,ev_max,status,flags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                                 (rid, bet_type, combo, mid, pid, predicted_at, prob, std, o["odds"] if o else None, o["odds_max"] if o else None,

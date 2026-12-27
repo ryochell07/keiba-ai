@@ -222,7 +222,7 @@ class JraProvider(Provider):
         now = now or datetime.now(JST)
         today = now.date().isoformat()
         pending = {r[0] for r in con.execute(
-            """SELECT race_id FROM race r WHERE org='JRA' AND race_date=? AND post_time IS NOT NULL AND post_time<=?
+            """SELECT race_id FROM race r WHERE org='JRA' AND source<>'jra_alt_cards' AND race_date=? AND post_time IS NOT NULL AND post_time<=?
                AND NOT EXISTS (SELECT 1 FROM result x WHERE x.race_id=r.race_id AND x.finish_pos=1)""",
             (today, (now - timedelta(minutes=settle_min)).strftime("%H:%M")))}
         stats["pending"] = len(pending)
@@ -275,7 +275,7 @@ class JraProvider(Provider):
         stats = {"races": 0, "odds": 0, "failed": 0}
         now = datetime.now(JST)
         today = now.date().isoformat()
-        pending = con.execute("SELECT race_id, post_time FROM race WHERE org='JRA' AND race_date=? AND post_time IS NOT NULL", (today,)).fetchall()
+        pending = con.execute("SELECT race_id, post_time FROM race WHERE org='JRA' AND source<>'jra_alt_cards' AND race_date=? AND post_time IS NOT NULL", (today,)).fetchall()
         if not any(win_place_due(con, r[0], (datetime.fromisoformat(f"{today}T{r[1]}:00+09:00") - now).total_seconds() / 60, now) for r in pending):
             return stats  # 取得すべきレースがなければ公式サイトへ要求しない
         top = self._post("accessO.html", ODDS_TOP)
@@ -330,7 +330,9 @@ def recovery_since(con, today: date, days: int = 10, max_auto_days: int = 90) ->
     since = today - timedelta(days=days)
     floor = min(since, today - timedelta(days=max_auto_days))
     latest = con.execute("""SELECT MAX(race_date) FROM race r WHERE org='JRA' AND race_date<=?
-                         AND EXISTS (SELECT 1 FROM result x WHERE x.race_id=r.race_id AND x.finish_pos=1)""",
+                         AND EXISTS (SELECT 1 FROM result x WHERE x.race_id=r.race_id AND x.finish_pos=1)
+                         AND (NOT EXISTS (SELECT 1 FROM jra_alt_stage a WHERE a.race_id=r.race_id AND a.state='result_imported')
+                              OR EXISTS (SELECT 1 FROM payout p WHERE p.race_id=r.race_id AND p.bet_type='win'))""",
                          (today.isoformat(),)).fetchone()[0]
     if latest:
         since = min(since, max(floor, date.fromisoformat(latest) - timedelta(days=1)))

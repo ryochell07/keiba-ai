@@ -25,6 +25,13 @@ jobs:
       - uses: ./.github/actions/pull-state
         env:
           KEIBA_STATE_KEY: ${{ secrets.KEIBA_STATE_KEY }}
+      - name: 独立無料APIの出馬表
+        env:
+          KEIBA_ALT_FREE_ENABLED: ${{ vars.KEIBA_ALT_FREE_ENABLED }}
+          KEIBA_TRA_USER: ${{ secrets.KEIBA_TRA_USER }}
+          KEIBA_TRA_PASSWORD: ${{ secrets.KEIBA_TRA_PASSWORD }}
+          KEIBA_ALT_IDENTITIES: ${{ secrets.KEIBA_ALT_IDENTITIES }}
+        run: .venv/bin/keiba jra-alt --kind cards
       - name: 出馬表とオッズの取得、予測更新
         env:
           KEIBA_SITE_PASSPHRASE: ${{ secrets.KEIBA_SITE_PASSPHRASE }}   # 最後の daily --no-fetch でページを作る

@@ -158,3 +158,33 @@ def test_暗号文は合言葉なしで読めない():
     key = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=base64.b64decode(e["salt"]), iterations=e["iter"]).derive(b"wrong-pass")
     with pytest.raises(InvalidTag):
         AESGCM(key).decrypt(base64.b64decode(e["iv"]), base64.b64decode(e["ct"]), None)
+
+
+def test_alternative_card_reaches_prediction_without_market_odds(world):
+    from datetime import datetime
+    from keiba_ai.db import JST
+    from keiba_ai.providers import jra_alternatives as alt
+    con, _ = world
+    if not con.execute("SELECT 1 FROM model_version WHERE org='JRA' AND status='active'").fetchone():
+        retrain_with_gate(con, "JRA", n_seeds=2)
+    now = datetime(2030, 1, 5, 14, tzinfo=JST)
+    day = now.date().isoformat()
+    rid = "J203001050502"
+    hs = {f"tra:h{i}": f"J{2020000000+i}" for i in range(1, 7)}
+    con.executemany("INSERT INTO horse(horse_id,name) VALUES (?,?)",
+                    [(hid, f"架空補完馬{i}") for i, hid in enumerate(hs.values(), 1)])
+    con.commit()
+    row = {"race_id": "race_example", "course": "Tokyo", "date": day, "region": "JPN",
+           "off_dt": day+"T07:00:00Z", "race_name": "架空補完競走", "surface": "Turf", "distance": "1600m", "field_size": 6,
+           "runners": [{"number": i, "horse_id": f"h{i}", "horse": f"Example {i}", "age": 4,
+                        "sex_code": "H", "weight_kg": 56} for i in range(1,7)]}
+    c = alt._candidate(alt.TRA, row, {day})
+    assert alt.stage(con, c, {"races": {"tra:race_example": rid}, "horses": hs}, now) == "card_imported"
+    out = predict_races(con, "JRA", day, at=now.isoformat())
+    assert out["failed"] == 0
+    run = con.execute("SELECT used_model,odds_status FROM prediction_run WHERE race_id=?", (rid,)).fetchone()
+    assert tuple(run) == ("ai", "none")
+    rows = con.execute("SELECT prob,ev,odds FROM prediction_display WHERE race_id=? AND bet_type='win'", (rid,)).fetchall()
+    assert len(rows) == 6
+    assert sum(x[0] for x in rows) == pytest.approx(1.0)
+    assert all(x[1] is None and x[2] is None for x in rows)

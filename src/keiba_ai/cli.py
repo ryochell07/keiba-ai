@@ -171,6 +171,8 @@ def main(argv=None) -> int:
     sub.add_parser("jra-results", help="当日の確定したレースの結果を取得 (未取得のレースがなければ要求しない)")
     sub.add_parser("jra-cards", help="公開中の出馬表を取得")
     sub.add_parser("jra-odds", help="発売中のオッズを取得時刻付きで保存")
+    p = sub.add_parser("jra-alt", help="無料API候補の取得と厳格な照合")
+    p.add_argument("--kind", required=True, choices=("cards", "results"))
     p = sub.add_parser("jra-import-html", help="利用許諾のある保存済み出馬表・確定結果をオフライン取り込み")
     p.add_argument("--kind", choices=["card", "result", "final-odds"], required=True)
     p.add_argument("paths", nargs="+", help="ローカル HTML ファイル")
@@ -237,6 +239,9 @@ def main(argv=None) -> int:
                 return 2
             if args.cmd not in ("jra-results", "jra-odds") or out.get("races", 0):
                 _record(con, "jra", True)
+        elif args.cmd == "jra-alt":
+            from .providers.jra_alternatives import run
+            print("jra_alt", json.dumps(run(con, args.kind), ensure_ascii=False))
         elif args.cmd == "jra-import-html":
             from pathlib import Path
             from .providers.jra_import import import_html
@@ -276,6 +281,10 @@ def main(argv=None) -> int:
                 waiting = cooldown_status(con, source, granted=sources["sources"][source].get("permission", {}).get("status") == "granted")
                 if waiting:
                     print("fetch_cooldown", source, *waiting)
+            for row in con.execute("SELECT source,state,COUNT(*) FROM jra_alt_stage GROUP BY source,state"):
+                print("jra_alt_stage", *row)
+            for row in con.execute("SELECT source,day,state,http_status FROM jra_alt_attempt a WHERE started_at=(SELECT MAX(started_at) FROM jra_alt_attempt b WHERE b.source=a.source)"):
+                print("jra_alt_http", *row)
             from .fetch_diagnostics import jra_refusal_summary
             refusal = jra_refusal_summary(con)
             if refusal:
