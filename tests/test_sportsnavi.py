@@ -95,3 +95,20 @@ def test_refusal_stops_and_persists(con):
     stats=sn.run(con,CONF,clock=lambda:NOW,client=Refused())
     assert (stats['status'],stats['http_status'],stats['requests'])==('http_refused',403,1)
     assert sn.run(con,CONF,clock=lambda:NOW+timedelta(hours=1),client=Fake())['status']=='already_attempted_or_stopped'
+
+
+def test_unexpected_page_shape_does_not_escape(con):
+    """想定外の形で例外を外へ出すと、同じジョブの地方の予測まで止まる。"""
+    class Moved(Fake):
+        def fetch(self,url):
+            if '/race/list/' in url:
+                self.urls.append(url)
+                return '<h2 class="hr-title02__title">2026年12月27日（日）</h2><a class="hr-tableSchedule__link" href="/keiba/race/index/2606050801">SECRET</a>'.encode()
+            return super().fetch(url)
+    stats=sn.run(con,CONF,clock=lambda:NOW,client=Moved())
+    assert (stats['status'],stats['error_type'],stats['cards'])==('unexpected_error','AttributeError',0)
+    assert 'SECRET' not in str(stats)
+    assert con.execute('SELECT state FROM jra_alt_attempt').fetchone()[0]=='failed'
+    # 同じ日は再要求しない
+    again=Fake()
+    assert sn.run(con,CONF,clock=lambda:NOW+timedelta(hours=1),client=again)['status']=='already_attempted_or_stopped' and not again.urls
