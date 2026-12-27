@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
-<meta name="theme-color" content="#0c1517">
+<meta name="theme-color" content="#180527">
 <title>KEIBA AI | 競馬予測</title>
 <style>
 :root{color-scheme:dark;--bg:#0b1214;--card:#141f22;--ink:#f3f5f0;--sub:#c8d4d0;--mute:#9dafad;--line:#314346;--axis:#496267;--acc:#e9c675;--acc-ink:#19170e;--warn:#f2c798;--warn-bg:#35291e;--pos:#7ce4bf;--negative:#f4ada7;--chip:#233237;--s1:#71c4ef;--s2:#efac77;--ref:#acc1bc}
@@ -101,6 +101,53 @@ main{max-width:1040px;padding-top:20px}h2{font-size:18px;font-weight:800;letter-
 @media (min-width:760px){.hero{padding:23px 22px}.hero-date{font-size:32px}.cover-metrics b{font-size:31px}.cover-metrics small{font-size:12px}.cover-card{padding:16px}.card{padding:16px}.list2{gap:12px}.cover-grid{gap:13px}.hero .cover-note{font-size:12px}.head-type{font-size:12px}.cover-heading strong{font-size:17px}}
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
 
+
+/* TURF FLASH • self-contained cabinet skin */
+:root{--bg:#10051f;--card:#201037;--line:#623788;--chip:#351957;--sub:#eee0ff;--mute:#c6addf;--acc:#ffdf57;--pos:#55ffe4;--negative:#ff9bae;--ink:#fffaff;--gold:linear-gradient(#fffad0,#ffde46 41%,#fd9e09 53%,#ffe672 95%);--ruby:linear-gradient(#ff639b,#d90052 48%,#8b003f 51%,#e30353);--bulbs:radial-gradient(circle,#fff 1px,#fff156 2px,#ff760990 3px,transparent 5px) center/16px 10px repeat-x}
+body{background:radial-gradient(ellipse at top,#6f116f77,transparent 600px),repeating-linear-gradient(135deg,#ffffff03 0 2px,transparent 2px 8px),var(--bg);background-attachment:fixed}
+header,nav.bottom{background:linear-gradient(#41155f,#160526 60%,#250637)!important;border-color:var(--acc);box-shadow:0 0 14px #ff1aae88}
+header:after,.hero:before,.lockpanel:before,.lockpanel:after{content:"";display:block;height:10px;background:var(--bulbs)}
+header:after{position:absolute;inset:auto 0 -5px}
+.brand-mark,.btn,.chip[aria-pressed=true],.race-no{background:var(--gold);color:#3d0819;border:1px solid #fff8a9;box-shadow:0 3px #a34706,0 5px 9px #09001788}
+.brand-mark{border-radius:50%;transform:rotate(-10deg);font-family:Georgia,serif;font-size:29px}
+.brand h1,.hero-date,h2,.signal-prob,.cover-metrics b{font-weight:1000;font-style:italic;text-shadow:1px 2px #7e004a,2px 3px #37002e,0 0 10px #ff1078}
+.brand h1{font:italic 1000 24px/1.1 "Arial Black",system-ui;letter-spacing:-.035em}
+.brand h1 span{color:#6fffff;text-shadow:1px 2px #311b92,0 0 10px #00bfff}
+.lockpanel,.hero{border:3px solid transparent;background:linear-gradient(0deg,#160628 6%,#340843aa),repeating-conic-gradient(from -6deg at 50% 75%,#d60063 0 10deg,#70008b 10deg 20deg) padding-box,var(--gold) border-box;background-clip:padding-box,padding-box,border-box;box-shadow:0 0 0 2px #78043a,0 0 24px #ff18935e,inset 0 0 0 2px #ff3792}
+.lockpanel:before,.hero:before{margin:-9px -6px 12px}
+.lockpanel .brand{justify-content:center;margin:25px 0}
+.lockpanel h1{font-size:clamp(26px,8vw,36px)}
+.lockpanel input[type=password],.cover-card,.signal,table th,.brief>span,.empty{background:#110723;border-color:#8151a7}
+.lockpanel input{accent-color:var(--acc)}
+.btn{font-size:17px;cursor:pointer}
+.btn:active,.chip:active{transform:translateY(2px)}
+.hero:after{display:none}
+.hero-top,.cover-heading{flex-wrap:wrap}
+.cover-metrics b,.hero-date{color:#fff478}
+.cover-badge{color:var(--pos);border-color:#2c857d}
+.card,.tile{background:linear-gradient(135deg,#381653,#1c0b31 64%);box-shadow:inset 0 1px #ffffff22,0 4px 10px #05011255}
+h2:before{content:"★";width:auto;height:auto;color:var(--acc);background:none}
+.tag{background:#391656;border-color:#765196}
+.race-time,.ev.pos{color:var(--pos)}
+.numtoken{background:linear-gradient(#ac9cbc,#fff 35% 65%,#b7a8c7);color:#380329}
+.probtrack i{background:linear-gradient(90deg,#ff1f82,#ffdb24,#64ffe9)}
+.filters{padding-bottom:5px}
+nav.bottom button[aria-current=page]{background:var(--ruby);color:white;text-shadow:0 1px 2px #430026}
+.flash-panel{display:flex;align-items:center;gap:12px;margin:10px 0;padding:5px 10px;background:#0c0618;border-radius:10px;border:1px solid #593d73;color:var(--mute);font-size:12px}
+.flash-panel strong{display:block;font-size:14px}
+.flash-lens{position:relative;isolation:isolate;display:grid;place-content:center;flex:none;width:92px;height:58px;text-align:center;font:italic 1000 17px/.95 "Arial Black",system-ui;letter-spacing:-1px;color:#937fa8;transform:rotate(-7deg)}
+.flash-lens:before{content:"";position:absolute;inset:0;z-index:-1;background:#31253f;clip-path:polygon(0 48%,18% 35%,7% 9%,35% 22%,42% 0,54% 19%,78% 1%,76% 24%,100% 18%,86% 47%,100% 64%,79% 65%,88% 94%,62% 78%,51% 100%,40% 80%,12% 98%,21% 70%,0 75%,13% 55%)}
+.flash-lens small{font-size:10px;letter-spacing:2px}
+.flash-panel.on{background:repeating-conic-gradient(at 21% 50%,#ffffff0b 0 8deg,transparent 8deg 16deg),linear-gradient(100deg,#4d009c,#bb0056 50%,#62002d);border-color:#ffe250;color:white;box-shadow:0 0 12px #ff0088,inset 0 0 10px #f09}
+.on .flash-lens{color:white;filter:drop-shadow(0 0 3px cyan) drop-shadow(0 0 6px #519aff);text-shadow:1px 2px #360063,0 0 3px #100554}
+.on .flash-lens:before{background:radial-gradient(#ff48bd,#aa00ff 42%,#003fff 61%,#00ffff 75%)}
+.on .flash-lens small,.on strong{color:#fff667}
+.on strong{font-size:17px;font-weight:950;text-shadow:0 2px #7e0033}
+@media(prefers-reduced-motion:no-preference){
+  .on .flash-lens{animation:ignite .48s ease-out}
+  @keyframes ignite{0%{transform:scale(.74) rotate(-12deg)}30%{transform:scale(1.13) rotate(-4deg);filter:brightness(2) drop-shadow(0 0 10px white)}}
+}
+@media(max-width:350px){.cover-grid{grid-template-columns:1fr}.flash-panel{gap:6px;padding:5px}.lockpanel{padding:16px}}
 </style>
 </head>
 <body>
@@ -235,7 +282,7 @@ home(){const rs=raceList();const all=inScope();const active=rs.filter(r=>r.time&
   const byCourse={};rs.forEach(r=>{(byCourse[r.org+r.course]=byCourse[r.org+r.course]||{org:r.org,course:r.course,n:0}).n++});
   const at=all.map(p=>p.at).filter(Boolean).sort().pop();const next=[...active].filter(r=>winOf(r.id).length).sort((a,b)=>(a.time||'99:99').localeCompare(b.time||'99:99')).slice(0,4);
   return dateChips(false)+coveragePanel()+orgChips()+`<div class="brief"><span>予測更新 <b>${fmtAt(at)}</b></span><span>発走前 <b>${active.length}R</b></span><span>取得失敗（7日） <b>${D.data_status.errors_7d}件</b></span></div>`
-  +`<h2>発走前の注目レース</h2><p class="section-lead">◎は勝つ見込みが最も高い馬。○・▲は次の候補です。</p>`+(next.length?`<div class="list2">${next.map(raceCard).join('')}</div>`:`<div class="empty">発走前の予測はまだありません。レース一覧で過去の結果を確認できます。</div>`)
+  +`<h2>発走前の注目レース</h2><p class="section-lead">単勝の最高予測確率が50%以上で点灯。的中を保証するものではありません。◎は勝つ見込みが最も高い馬。○・▲は次の候補です。</p>`+(next.length?`<div class="list2">${next.map(raceCard).join('')}</div>`:`<div class="empty">発走前の予測はまだありません。レース一覧で過去の結果を確認できます。</div>`)
   +`<h2>期待値が高い組み合わせ</h2><p class="section-lead">当たる見込みとオッズから計算。高い数字でも外れることがあります。</p>`+(top.length?caution()+`<div class="list2">${top.map(p=>comboCard(p)).join('')}</div>`:`<div class="empty">発売中オッズが取得できない場合は、期待値を計算できません。</div>`)
   +`<h2>登録済みの競馬場</h2>`+(rs.length?`<div class="grid">${Object.values(byCourse).map(c=>`<div class="tile"><div class="v">${esc(c.course)}</div><div class="l">${c.org==='JRA'?'中央':'地方'} ${c.n}レース</div></div>`).join('')}</div>`:`<div class="empty">この条件のデータはありません。</div>`)+glossary()},
 races(){if(S.race)return raceDetail(R[S.race]);const rs=raceList();
@@ -323,12 +370,50 @@ status(){const d=D.data_status;const oq=d.odds_quality||[];const oqr=v=>v==null?
 };
 function list(rows){return rows.length?`<div class="list2">${rows.map(p=>comboCard(p)).join('')}</div>`:'<div class="empty">該当するものはありません。</div>'}
 function noOdds(all){return `<div class="empty">${all.length?'オッズ未取得のため期待値はまだ計算できません。発売開始後に更新されます。':'対象のレースがありません。'}</div>`}
+
+// One expiry timer for all visible race lamps. All cutoffs use absolute instants.
+const FLASH_TTL=60*60*1000;
+function flashState(r,wins,now){
+  const post=Date.parse(r.date+'T'+r.time+':00+09:00');
+  if(done(r)||post<=now)return {note:'発走済み'};
+  if(!Number.isFinite(post)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(r.time))return {note:'発走時刻不明'};
+  if(!wins.length)return {note:'予測待ち'};
+  let until=post, peak=0;
+  for(const p of wins){
+    if(!Number.isFinite(p.p)||p.p<0||p.p>1||!p.c||!p.at||!/T\d\d:\d\d.*(?:Z|[+-]\d\d:\d\d)$/.test(p.at))return {note:'予測情報不足'};
+    const at=Date.parse(p.at);
+    if(!Number.isFinite(at)||at>now)return {note:'予測時刻不明'};
+    if(at+FLASH_TTL<=now||p.st==='stale')return {note:'予測の更新待ち'};
+    peak=Math.max(peak,p.p);
+    until=Math.min(until,at+FLASH_TTL);
+  }
+  return {on:peak>=0.5,until,note:peak>=0.5?'単勝最高 '+pct(peak):'単勝最高 50%未満'};
+}
+function flashPanel(r){
+  return '<div class="flash-panel" data-flash="'+esc(r.id)+'"><span class="flash-lens" aria-hidden="true"><small>TURF</small>FLASH!</span><span><strong></strong><span>予測から60分以内・発走前</span></span></div>';
+}
+let flashTimer;
+function syncFlash(){
+  clearTimeout(flashTimer);
+  const now=Date.now();
+  let next=Infinity;
+  document.querySelectorAll('[data-flash]').forEach(el=>{
+    const id=el.dataset.flash;
+    const state=flashState(R[id],winOf(id),now);
+    el.classList.toggle('on',!!state.on);
+    $('strong',el).textContent=(state.on?'点灯 ★ ':'消灯 · ')+state.note;
+    if(state.until)next=Math.min(next,state.until);
+  });
+  if(Number.isFinite(next))flashTimer=setTimeout(syncFlash,Math.max(1,next-Date.now()));
+}
+document.addEventListener('visibilitychange',syncFlash);
+window.addEventListener('pageshow',syncFlash);
 function raceCard(r){if(done(r))return resultCard(r);
   const w=winOf(r.id),top=w[0],e=bestEv(r.id),st=started(r);
   const head=`<div class="top"><div class="score-row"><span class="race-time">${r.time||'時刻不明'}</span><span class="race-no">${esc(r.course)} ${r.no}R</span>${st?`<span class="tag">${r.date<D.today?'結果なし':'結果待ち'}</span>`:''}</div><span class="meta">${esc(r.surface||'')}${r.distance||''}m ${r.n||'-'}頭</span></div>
   <div class="race-name">${esc(r.name||r.class||'')} ${esc(r.grade||'')}</div>`;
-  if(!top)return `<button class="card" data-race="${esc(r.id)}">${head}<div class="meta">${st?'予測データがありません。':'出馬表・予測データの更新待ちです。'}</div></button>`;
-  return `<button class="card" data-race="${esc(r.id)}">${head}
+  if(!top)return `<button class="card" data-race="${esc(r.id)}">${head}${flashPanel(r)}<div class="meta">${st?'予測データがありません。':'出馬表・予測データの更新待ちです。'}</div></button>`;
+  return `<button class="card" data-race="${esc(r.id)}">${head}${flashPanel(r)}
   <div class="signal"><div class="signal-main"><span class="mk">◎</span><b>${esc(top.c)} ${esc(horseName(r,top.c))}</b><div class="meta">${top.o?`単勝 ${num(top.o)}倍${top.pop?` ・ ${top.pop}人気`:""}`:"オッズなし"} ${confTag(top.p)}</div></div><div class="signal-prob">${pct(top.p)}<small>1着の見込み</small></div></div>
   <div class="pick meta">${w.slice(1,3).map((p,i)=>`<span><span class="mk">${MARKS[i+1]}</span>${esc(p.c)} ${esc(horseName(r,p.c))} ${pct(p.p)}</span>`).join('')}</div>
   ${st?'':e?`<div class="top" style="margin-top:4px"><span class="meta">期待値トップ ${esc(label(e.b))} ${esc(e.c)}${(e.f||[]).includes('長期回収率は未検証')?' <span class="tag">未検証</span>':''}</span>${evTxt(e)}</div>`:'<div class="meta" style="margin-top:4px">オッズ取得前のため、期待値はまだありません。</div>'}</button>`}
@@ -364,12 +449,12 @@ function raceDetail(r){const ps=P[r.id],win=winOf(r.id),mk=markOf(r.id),place={}
   <p class="meta">${esc(r.surface||'')}${r.distance||''}m ${esc(r.going||'')} ${esc(r.weather||'')} ${r.n||'-'}頭 ${esc(r.class||'')}</p>`;
   if(done(r))return resultDetail(r,head);
   const wait=started(r)?`<div class="notice">${r.date<D.today?'このレースの結果は取得できていません。':'発走済みです。結果は確定後、30分ごとの更新で取り込んでここに表示します。'}</div>`:'';
-  if(!win.length)return head+wait+`<div class="notice">${started(r)?'このレースの予測データがありません。':'出馬表・予測データの更新待ちです。'}</div>`;
+  if(!win.length)return head+flashPanel(r)+wait+`<div class="notice">${started(r)?'このレースの予測データがありません。':'出馬表・予測データの更新待ちです。'}</div>`;
   const likely=likelyOf(r.id);
   const hasOdds=ps.some(p=>p.ev!=null),nPos=ps.filter(p=>p.ev!=null&&p.ev>0).length;
   const evNote=!hasOdds?'オッズ取得前のため、期待値はまだありません。':!nPos?'期待値がプラスの買い目はありません。'
     :`期待値がプラスの買い目は ${nPos}点です。${sureRows().length?'':'ただし、期待値プラスの買い目を過去に買い続けても、回収率は100%を確実には超えていません。'}`;
-  return head+wait+`<section class="card"><h3>本命・対抗・単穴</h3>
+  return head+flashPanel(r)+wait+`<section class="card"><h3>本命・対抗・単穴</h3>
   <div class="pick">${win.slice(0,3).map((p,i)=>`<span><span class="mk">${MARKS[i]}</span><b>${esc(p.c)}</b> ${esc(horseName(r,p.c))} <span class="meta">${pct(p.p)}</span></span>`).join('')}</div>
   <p class="meta" style="margin:8px 0 0">${confNote(win[0].p)}</p>
   <div class="meta" style="margin-top:10px">券種ごとに当たる見込みが高い組み合わせ</div>
@@ -465,7 +550,7 @@ function bindCharts(){document.querySelectorAll('.chart').forEach(el=>{const pts
 function render(){
   document.querySelectorAll('#tabs button').forEach(b=>b.dataset.tab===S.tab?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));
   const ds=datesOf(S.tab==='races');if(!ds.includes(S.date))S.date=defDate(ds);
-  $('#main').innerHTML=VIEWS[S.tab]();bindCharts();
+  $('#main').innerHTML=VIEWS[S.tab]();syncFlash();bindCharts();
   // 横に流れる選択肢は、選んでいるものが見える位置まで送る
   document.querySelectorAll('.filters').forEach(f=>{const c=$('[aria-pressed=true]',f);if(!c)return;const fr=f.getBoundingClientRect(),cr=c.getBoundingClientRect();f.scrollLeft+=cr.left-fr.left-(fr.width-cr.width)/2});
 }
