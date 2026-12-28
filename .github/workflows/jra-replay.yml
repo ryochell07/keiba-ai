@@ -1,5 +1,8 @@
 name: JRA replay
 on:
+  push:
+    branches: [main]
+    paths: ['replay/request.txt']
   workflow_dispatch:
     inputs:
       packet:
@@ -22,10 +25,21 @@ jobs:
         run: |
           echo 'pynacl==1.6.2 --hash=sha256:c8a231e36ec2cab018c4ad4358c386e36eede0319a0c41fed24f840b1dac59f6' > "$RUNNER_TEMP/replay.txt"
           uv pip install --only-binary :all: --no-deps --require-hashes -r "$RUNNER_TEMP/replay.txt"
-      - if: inputs.packet != ''
+      - name: Resolve replay request
+        id: request
+        env:
+          INPUT: ${{ inputs.packet }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            INPUT=$(cat replay/request.txt)
+            if [[ "$INPUT" == public-key ]]; then INPUT=""; fi
+          fi
+          [[ -z "$INPUT" || "$INPUT" =~ ^[0-9a-f]{40}$ ]]
+          echo "packet=$INPUT" >> "$GITHUB_OUTPUT"
+      - if: steps.request.outputs.packet != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          PACKET: ${{ inputs.packet }}
+          PACKET: ${{ steps.request.outputs.packet }}
         run: |
           [[ "$PACKET" =~ ^[0-9a-f]{40}$ ]]
           gh api "repos/$GITHUB_REPOSITORY/contents/replay.enc?ref=$PACKET" --jq .content | base64 -d > packet
