@@ -24,9 +24,39 @@ def prepare(folder, public):
         f.write(base64.b64encode(sealed))
 
 
+def prepare_live(folder, public):
+    from datetime import datetime
+    from keiba_ai.db import JST
+    from keiba_ai.providers.jra_parser import parse_racecard
+    now = datetime.now(JST)
+    cards = declarations(folder)
+    inputs(cards)
+    labels = {}
+    for path in Path(folder).glob('*.html'):
+        r = parse_racecard(path.read_bytes())
+        if r.race_date != now.date().isoformat():
+            raise ValueError('Only today in Japan')
+        labels[r.race_id] = {'race':r.name, **{e.horse_id:[e.horse_name,e.jockey_name,e.trainer_name] for e in r.entries}}
+    msg = json.dumps(dict(type='JRA-live-v1',created=now.isoformat(),cards=cards,labels=labels),ensure_ascii=False)
+    sealed = SealedBox(PublicKey(bytes.fromhex(public))).encrypt(msg.encode())
+    with open(now.strftime('jra-%Y%m%d.enc'),'xb') as f:
+        f.write(base64.b64encode(sealed))
+
+
 def run():
     key = PrivateKey(HKDF(algorithm=hashes.SHA256(),length=32,salt=None,
                           info=b'keiba/jra-replay/inbox/v1').derive(bytes.fromhex(os.environ.pop('KEIBA_STATE_KEY'))))
+    if sys.argv[1:2] == ['ingest-live']:
+        from datetime import datetime
+        from keiba_ai import db
+        from keiba_ai.live_cards import apply
+        encoded = Path(sys.argv[2]).read_bytes()
+        if len(encoded)>800000:
+            raise ValueError('Oversize')
+        envelope = json.loads(SealedBox(key).decrypt(base64.b64decode(encoded,validate=True)))
+        with db.connect() as con:
+            print('JRA live cards added', apply(con,envelope,datetime.now(db.JST)))
+        return
     if not Path('packet').exists():
         print('ReplayPublic='+bytes(key.public_key).hex())
         return
@@ -39,7 +69,9 @@ def run():
 
 
 if __name__ == '__main__':
-    if sys.argv[1:2] == ['prepare']:
+    if sys.argv[1:2] == ['prepare-live']:
+        prepare_live(*sys.argv[2:])
+    elif sys.argv[1:2] == ['prepare']:
         prepare(*sys.argv[2:])
     elif sys.argv[1:2] == ['open']:
         box = SealedBox(PrivateKey(Path('reply.key').read_bytes()))

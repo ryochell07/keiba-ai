@@ -20,3 +20,18 @@ runs:
         .venv/bin/keiba state unpack data/keiba-state.enc
         .venv/bin/keiba status
         touch data/.state_ok
+
+    - name: Supplement missing pre-race cards from a reviewed encrypted file
+      if: github.ref == 'refs/heads/main' && (github.workflow == 'daily' || github.workflow == 'raceday')
+      shell: bash
+      run: |
+        set +x
+        file="inbox/jra-$(TZ=Asia/Tokyo date +%Y%m%d).enc"
+        if [[ ! -s "$file" || ! -s data/keiba.db ]]; then exit 0; fi
+        umask 077
+        req="$RUNNER_TEMP/jra-requirements.txt"
+        echo 'pynacl==1.6.2 --hash=sha256:c8a231e36ec2cab018c4ad4358c386e36eede0319a0c41fed24f840b1dac59f6' > "$req"
+        if ! env -u KEIBA_STATE_KEY -u GH_TOKEN uv pip install --only-binary :all: --no-deps --require-hashes -r "$req" ||
+           ! .venv/bin/python scripts/jra_replay.py ingest-live "$file" 2>"$RUNNER_TEMP/jra-ingest.err"; then
+          echo "::warning::中央補完を見送り、通常取得を続行します"
+        fi
