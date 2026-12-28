@@ -16,3 +16,10 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .DS_Store
+
+# Private JRA replay
+reply.key
+packet
+forecast.json
+cards/
+results/

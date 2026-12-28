@@ -37,6 +37,17 @@ def race_date_from_srl(cname: str) -> str | None:
     return f"{m.group(1)[:4]}-{m.group(1)[4:6]}-{m.group(1)[6:]}" if m else None
 
 
+def card_links(page: bytes) -> dict[str, str]:
+    """Both normal and archive links can be present for the same race."""
+    out = {}
+    for prefix in ("pw01dde10", "pw01dde01"):
+        for c in P.links(page, prefix):
+            rid = race_id_from_cname(c)
+            if rid:
+                out[rid] = c
+    return out
+
+
 class JraProvider(Provider):
     name = "jra"
 
@@ -244,11 +255,11 @@ class JraProvider(Provider):
         stats = {"races": 0, "entries": 0, "failed": 0}
         top = self._post("accessD.html", CARD_TOP)
         days = P.links(top, "pw01drl")
-        cards = set(P.links(top, "pw01dde01"))
+        cards = card_links(top)
         for d in days:
-            cards.update(P.links(self._post("accessD.html", d), "pw01dde01"))
+            cards.update(card_links(self._post("accessD.html", d)))
         today = datetime.now(JST).date().isoformat()
-        for cname in sorted(c for c in cards if (race_date_from_cname(c) or "") >= today):
+        for cname in sorted(c for c in cards.values() if (race_date_from_cname(c) or "") >= today):
             try:
                 race = P.parse_racecard(self.client.fetch(f"{BASE}/accessD.html?CNAME={cname}", ref=cname), cname)
                 if race_id_from_cname(cname) != race.race_id:
