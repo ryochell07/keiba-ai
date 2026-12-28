@@ -14,10 +14,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+      - name: Install pinned sealed box dependency
+        run: |
+          echo 'pynacl==1.6.2 --hash=sha256:c8a231e36ec2cab018c4ad4358c386e36eede0319a0c41fed24f840b1dac59f6' > "$RUNNER_TEMP/replay.txt"
+          uv pip install --only-binary :all: --no-deps --require-hashes -r "$RUNNER_TEMP/replay.txt"
       - if: inputs.packet != ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -25,6 +29,7 @@ jobs:
         run: |
           [[ "$PACKET" =~ ^[0-9a-f]{40}$ ]]
           gh api "repos/$GITHUB_REPOSITORY/contents/replay.enc?ref=$PACKET" --jq .content | base64 -d > packet
+          mkdir -p data
           gh release download state -p keiba-state.enc -D data
       - name: Read-only replay
         env:
@@ -35,4 +40,5 @@ jobs:
           if test -f packet; then
             .venv/bin/keiba state unpack data/keiba-state.enc
           fi
-          .venv/bin/python scripts/jra_replay.py
+          .venv/bin/python scripts/jra_replay.py 2> "$RUNNER_TEMP/replay-errors"
+
