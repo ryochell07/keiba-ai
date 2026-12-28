@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   replay:
-    if: github.ref == 'refs/heads/main' && github.event.repository.private == false
+    if: github.actor == github.repository_owner && github.ref == 'refs/heads/main' && github.event.repository.private == false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
