@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 
 import requests
@@ -85,6 +85,20 @@ class FetchFailed(RuntimeError):
     """再試行しても取得できなかった。"""
 
 
+def _redirect_note(r, url: str) -> str:
+    """転送 (3xx) の行き先を取得記録に残す。たどらず、クエリと認証情報は捨てる。"""
+    if not 300 <= r.status_code < 400:
+        return ""
+    location = getattr(r, "headers", {}).get("Location")
+    try:
+        target = urlparse(urljoin(url, location)) if location else None
+        if target and target.hostname:
+            return f" -> {target.scheme}://{target.hostname}{target.path}"
+    except ValueError:
+        pass
+    return " -> none"
+
+
 class PoliteClient:
     def __init__(self, source: str, conf: dict, con: sqlite3.Connection | None = None,
                  session: requests.Session | None = None, max_requests: int = 6000, retries: int = 3,
@@ -134,7 +148,8 @@ class PoliteClient:
             if r.status_code in (401, 403, 429):
                 self._refused(r, base + "/robots.txt", None, 1)
             if r.status_code not in (200, 404, 410):
-                self._log(base + "/robots.txt", None, r.status_code, 0, 1, False, "robots.txt を確認できない")
+                self._log(base + "/robots.txt", None, r.status_code, 0, 1, False,
+                          "robots.txt を確認できない" + _redirect_note(r, base + "/robots.txt"))
                 raise FetchFailed(f"robots.txt HTTP {r.status_code}")  # 不明なら取得しない
             rp.parse(r.text.splitlines() if r.status_code == 200 else [])
             delay = rp.crawl_delay(config.USER_AGENT)
@@ -185,7 +200,7 @@ class PoliteClient:
                     return r.content
                 if status in (401, 403, 429):
                     self._refused(r, url, ref, attempt)
-                last_err = f"HTTP {status}"
+                last_err = f"HTTP {status}" + _redirect_note(r, url)
                 if status < 500:
                     break  # 3xx/4xx は再試行しても変わらない
             except requests.RequestException as e:

@@ -382,8 +382,9 @@ def run(con, conf, *, clock=lambda:datetime.now(JST), client=None):
         _finish(con,SOURCE,iso,slot,'failed',exc.status)
     except FetchBlocked:
         stats['status']='robots_or_permission_blocked';_finish(con,SOURCE,iso,slot,'failed',stats['http_status'])
-    except (FetchStop,FetchFailed,SchemaError):
-        stats['status']='not_completed';_finish(con,SOURCE,iso,slot,'failed',stats['http_status'])
+    except (FetchStop,FetchFailed,SchemaError) as exc:
+        # 取得の失敗・上限到達・ページの形の違いを公開ログで区別できるよう、型名だけ残す
+        stats['status']='not_completed';stats['error_type']=type(exc).__name__;_finish(con,SOURCE,iso,slot,'failed',stats['http_status'])
     except Exception as exc:
         # 想定外の形のページで落ちると、同じジョブの後ろにある地方の取得と予測まで動かない。型名だけ残して続ける
         con.rollback()

@@ -42,6 +42,13 @@ def _public_warning(message, category, filename, lineno, file=None, line=None) -
     print(f"警告: {category.__name__}", file=sys.stderr)
 
 
+def _print_sportsnavi_stop(con) -> None:
+    from .fetch_diagnostics import sportsnavi_stop_summary
+    stop = sportsnavi_stop_summary(con)
+    if stop:
+        print("jra_sportsnavi_stop", *stop)
+
+
 def _command_org(cmd: str) -> str | None:
     return "JRA" if cmd.startswith("jra") else "NAR" if cmd.startswith("nar") else None
 
@@ -243,6 +250,7 @@ def main(argv=None) -> int:
         elif args.cmd == "jra-sportsnavi":
             from .providers.sportsnavi import run
             print("jra_sportsnavi", json.dumps(run(con, sources["sources"].get("sportsnavi", {})), ensure_ascii=False))
+            _print_sportsnavi_stop(con)
         elif args.cmd == "jra-alt":
             from .providers.jra_alternatives import archive_summary, run
             print("jra_alt", json.dumps(run(con, args.kind), ensure_ascii=False))
@@ -300,6 +308,7 @@ def main(argv=None) -> int:
             refusal = jra_refusal_summary(con)
             if refusal:
                 print("jra_http_refusal", *refusal)
+            _print_sportsnavi_stop(con)
             for r in con.execute("SELECT org,MAX(race_date) FROM race WHERE EXISTS (SELECT 1 FROM result x WHERE x.race_id=race.race_id AND x.finish_pos=1) GROUP BY org"):
                 print("latest_result_date", *r)
         else:

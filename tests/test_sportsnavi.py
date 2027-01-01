@@ -97,6 +97,31 @@ def test_refusal_stops_and_persists(con):
     assert sn.run(con,CONF,clock=lambda:NOW+timedelta(hours=1),client=Fake())['status']=='already_attempted_or_stopped'
 
 
+@pytest.mark.parametrize('moved,label',[('/robots.txt','robots'),('/keiba/schedule/monthly/','schedule')])
+def test_redirect_is_recorded_but_not_followed(con,capsys,moved,label):
+    """どのページで、どこへ転送されたかを残す。転送先へは要求を送らず、クエリは保存もしない。"""
+    from keiba_ai.cli import _print_sportsnavi_stop
+    from keiba_ai.http import PoliteClient
+    class Resp:
+        def __init__(self,status,headers): self.status_code,self.headers,self.text,self.content=status,headers,'',b''
+    class Session:
+        headers={}; calls=[]
+        def get(self,url,**kw):
+            assert kw['allow_redirects'] is False
+            self.calls.append(url)
+            return Resp(307,{'Location':'https://user:pw@login.yahoo.co.jp/config/login?token=SECRET#x'}) if url.endswith(moved) else Resp(200,{})
+    session=Session(); session.calls=[]
+    client=PoliteClient(sn.SOURCE,{**CONF,'min_interval_sec':0},con,session=session,retries=1,sleep=lambda s:None)
+    stats=sn.run(con,CONF,clock=lambda:NOW,client=client)
+    assert (stats['status'],stats['error_type'])==('not_completed','FetchFailed')
+    assert session.calls[-1]==sn.BASE+moved and len(session.calls)==(1 if label=='robots' else 2)
+    stored=con.execute('SELECT error FROM fetch_log ORDER BY id DESC LIMIT 1').fetchone()[0]
+    assert stored.endswith(' -> https://login.yahoo.co.jp/config/login') and 'SECRET' not in stored and 'pw' not in stored
+    _print_sportsnavi_stop(con)
+    out=capsys.readouterr().out.split()
+    assert out[:3]==['jra_sportsnavi_stop','307',label] and out[-2:]==['1','https://login.yahoo.co.jp/config/login']
+
+
 def test_unexpected_page_shape_does_not_escape(con):
     """想定外の形で例外を外へ出すと、同じジョブの地方の予測まで止まる。"""
     class Moved(Fake):
