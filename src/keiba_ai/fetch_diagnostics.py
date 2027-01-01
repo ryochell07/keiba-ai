@@ -79,5 +79,6 @@ def sportsnavi_stop_summary(con) -> tuple | None:
     if not rows:
         return None
     url, status, last, error = rows[-1]
-    target = redirect_label(url, error) if status and 300 <= status < 400 else "-"
+    moved = (status and 300 <= status < 400) or _TARGET.search(error or "")  # robots.txt は転送をたどった先で止まることもある
+    target = redirect_label(url, error) if moved else "-"
     return status or "no_response", sportsnavi_endpoint(url), rows[0][2], last, len(rows), target

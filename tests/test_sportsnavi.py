@@ -122,6 +122,31 @@ def test_redirect_is_recorded_but_not_followed(con,capsys,moved,label):
     assert out[:3]==['jra_sportsnavi_stop','307',label] and out[-2:]==['1','https://login.yahoo.co.jp/config/login']
 
 
+@pytest.mark.parametrize('status,done',[(404,True),(200,False)])
+def test_missing_robots_behind_redirect(con,capsys,status,done):
+    """本番で記録した形: robots.txt が /error/notfound へ 307。そこが 404 のときだけ日程へ進む。"""
+    from keiba_ai.cli import _print_sportsnavi_stop
+    from keiba_ai.http import PoliteClient
+    class Resp:
+        def __init__(self,status,headers={},text=''): self.status_code,self.headers,self.text,self.content=status,headers,text,text.encode()
+    class Session:
+        def __init__(self): self.headers,self.calls=({},[])
+        def get(self,url,**kw):
+            self.calls.append(url)
+            if url.endswith('/robots.txt'): return Resp(307,{'Location':'/error/notfound'})
+            if url.endswith('/error/notfound'): return Resp(status,{'Content-Type':'text/html'},'<html>')
+            return Resp(503)
+    session=Session()
+    client=PoliteClient(sn.SOURCE,{**CONF,'min_interval_sec':0},con,session=session,retries=1,sleep=lambda s:None)
+    assert sn.run(con,CONF,clock=lambda:NOW,client=client)['status']=='not_completed'
+    assert session.calls[:2]==[sn.BASE+'/robots.txt',sn.BASE+'/error/notfound']
+    assert session.calls[2:]==([sn.BASE+'/keiba/schedule/monthly/'] if done else [])
+    _print_sportsnavi_stop(con)
+    out=capsys.readouterr().out.split()
+    assert out[1:3]==(['503','schedule'] if done else ['200','robots'])
+    assert out[-1]==('-' if done else 'https://sports.yahoo.co.jp/error/notfound')
+
+
 def test_unexpected_page_shape_does_not_escape(con):
     """想定外の形で例外を外へ出すと、同じジョブの地方の予測まで止まる。"""
     class Moved(Fake):

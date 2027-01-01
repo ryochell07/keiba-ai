@@ -99,6 +99,23 @@ def _redirect_note(r, url: str) -> str:
     return " -> none"
 
 
+ROBOTS_MAX_REDIRECTS = 5  # RFC 9309 2.3.1.2
+
+
+def _same_site_target(r, url: str) -> str | None:
+    """同じサイト (同じ scheme とホスト) への転送先。ほかのホスト・ログイン用の別サイトなどは None。"""
+    location = getattr(r, "headers", {}).get("Location")
+    if not location:
+        return None
+    try:
+        here, target = urlparse(url), urlparse(urljoin(url, location))
+    except ValueError:
+        return None
+    if (target.scheme, target.netloc) != (here.scheme, here.netloc):
+        return None
+    return target._replace(fragment="").geturl()
+
+
 class PoliteClient:
     def __init__(self, source: str, conf: dict, con: sqlite3.Connection | None = None,
                  session: requests.Session | None = None, max_requests: int = 6000, retries: int = 3,
@@ -135,21 +152,41 @@ class PoliteClient:
         raise FetchRefused(*self._cooldown)
 
     # --- 許可判定 -----------------------------------------------------------------
+    def _robots_response(self, url: str):
+        """robots.txt の最終的な応答と、最後の転送の記録。
+
+        存在しない robots.txt を 404 のページへ転送するサイトがある。RFC 9309 に従い5回まで転送をたどって
+        404 かどうかを確かめる。たどるのは同じサイトの中だけで、1回ごとに通常の間隔を空ける。"""
+        moved = ""
+        for _ in range(ROBOTS_MAX_REDIRECTS + 1):
+            self._throttle()
+            try:
+                r = self.session.get(url, timeout=30, allow_redirects=False)
+            except requests.RequestException:
+                raise FetchFailed("robots.txt の取得に失敗") from None
+            if not 300 <= r.status_code < 400:
+                break
+            moved = _redirect_note(r, url)
+            target = _same_site_target(r, url)
+            if target is None or target == url:
+                break
+            url = target
+        return r, moved
+
     def _robots_for(self, url: str) -> RobotFileParser:
         p = urlparse(url)
         base = f"{p.scheme}://{p.netloc}"
         if base not in self._robots:
             rp = RobotFileParser()
-            self._throttle()
-            try:
-                r = self.session.get(base + "/robots.txt", timeout=30, allow_redirects=False)
-            except requests.RequestException:
-                raise FetchFailed("robots.txt の取得に失敗") from None
+            r, moved = self._robots_response(base + "/robots.txt")
             if r.status_code in (401, 403, 429):
                 self._refused(r, base + "/robots.txt", None, 1)
-            if r.status_code not in (200, 404, 410):
+            # 転送先が普通のページ (ログインやお知らせの HTML) なら、ルールを読めたことにしない
+            page = bool(moved) and r.status_code == 200 and not getattr(r, "headers", {}).get(
+                "Content-Type", "").lower().startswith("text/plain")
+            if page or r.status_code not in (200, 404, 410):
                 self._log(base + "/robots.txt", None, r.status_code, 0, 1, False,
-                          "robots.txt を確認できない" + _redirect_note(r, base + "/robots.txt"))
+                          "robots.txt を確認できない" + moved)
                 raise FetchFailed(f"robots.txt HTTP {r.status_code}")  # 不明なら取得しない
             rp.parse(r.text.splitlines() if r.status_code == 200 else [])
             delay = rp.crawl_delay(config.USER_AGENT)
