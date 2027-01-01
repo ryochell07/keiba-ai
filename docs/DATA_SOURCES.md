@@ -138,3 +138,8 @@ JRA公式の HTTP 拒否や robots の方針は変更しない。これは拒否
 単勝・複勝のみ、中間オッズのラベルと全馬ID・馬番・枠・オッズの完全性・更新日時を確認し、取得そのものが発走前である場合のみ、実際の取得時刻に保存する。確定オッズを発売中価格として扱わない。他券種は未復旧。10秒以上/要求（robotsの指定がより長ければ従う）、1回48要求、UTC日180要求まで。401/403/429やrobots拒否では停止し、再試行を繰り返さない。通常のdaily/racedayのログに `jra_sportsnavi` を記録する。`config/sources.yaml` の `sportsnavi.enabled`/`automated_fetch` を false にすると停止できる。
 
 実際の公開ページ表示とHTML構造は12/27に確認した。GitHub Actions 上の取得・本番登録・予測は通常スケジュールで検証が必要で、全レースや全券種の当日復旧をまだ保証しない。
+
+取得が止まったときは `status` と `jra-sportsnavi` の公開ログに `jra_sportsnavi_stop` を1行出す。順に、HTTP状態、
+止まったページ（`robots` / `schedule` / `race_list` / `racecard` / `odds`）、最後に取得できたあとの最初と最後の失敗時刻、
+失敗件数、転送先。転送はたどらない。転送先はクエリを捨てて暗号化DBに残し、公開ログでは Yahoo! JAPAN 以外のホストを
+`other_host`、単語に見えないパスの部分を `*` と伏せる。`not_recorded` は転送先の記録を始める前の失敗。
